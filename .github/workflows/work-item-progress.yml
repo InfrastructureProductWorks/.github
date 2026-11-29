@@ -334,6 +334,8 @@ jobs:
                       commit_sha = (pr_data.get("head") or {}).get("sha") or sha
                   else:
                       commit_sha = rev.get("commit_id") or (pr_data.get("head") or {}).get("sha") or sha
+              elif bool(pr_data.get("merged", False)) and pr_data.get("merge_commit_sha"):
+                  commit_sha = pr_data["merge_commit_sha"]
               else:
                   commit_sha = (pr_data.get("head") or {}).get("sha") or sha
               pr_url = pr_data.get("html_url") or f"https://github.com/{repo}/pull/{pr_data['number']}"
