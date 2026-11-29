@@ -265,8 +265,10 @@ jobs:
               assert_trusted_publish_context,
               build_progress_event,
               carry_linkage_from_pr_or_commit,
+              derive_effective_review_event,
               extract_work_item_linkage,
               normalize_utc_timestamp,
+              summarize_commit_validations,
           )
           from jira_progress_adapter import DryRunProgressAdapter
 
@@ -324,7 +326,12 @@ jobs:
               head_branch = (pr_data.get("head") or {}).get("ref") or ""
               base_branch = (pr_data.get("base") or {}).get("ref") or "main"
               if ev_name == "pull_request_review":
-                  commit_sha = (payload.get("review") or {}).get("commit_id") or (pr_data.get("head") or {}).get("sha") or sha
+                  rev = payload.get("review") or {}
+                  rstate = (rev.get("state") or "").lower()
+                  if payload.get("action") == "dismissed" or rstate == "dismissed":
+                      commit_sha = (pr_data.get("head") or {}).get("sha") or sha
+                  else:
+                      commit_sha = rev.get("commit_id") or (pr_data.get("head") or {}).get("sha") or sha
               else:
                   commit_sha = (pr_data.get("head") or {}).get("sha") or sha
               pr_url = pr_data.get("html_url") or f"https://github.com/{repo}/pull/{pr_data['number']}"
@@ -344,9 +351,15 @@ jobs:
               if not source_event_time:
                   if ev_name == "pull_request_review":
                       rev = payload.get("review") or {}
-                      source_event_time = rev.get("submitted_at") or pr_data.get("updated_at") or ""
-                      if seq == 0 and isinstance(rev.get("id"), int):
-                          seq = rev["id"]
+                      rstate = (rev.get("state") or "").lower()
+                      if payload.get("action") == "dismissed" or rstate == "dismissed":
+                          source_event_time = pr_data.get("updated_at") or ""
+                          if seq == 0:
+                              seq = int(os.environ.get("GH_RUN_ID", "0") or "0")
+                      else:
+                          source_event_time = rev.get("submitted_at") or pr_data.get("updated_at") or ""
+                          if seq == 0 and isinstance(rev.get("id"), int):
+                              seq = rev["id"]
                   elif merged and pr_data.get("merged_at"):
                       source_event_time = pr_data["merged_at"]
                   elif pr_data.get("closed_at") and payload.get("action") == "closed":
@@ -357,12 +370,31 @@ jobs:
                   action = payload.get("action", "")
                   if ev_name == "pull_request_review":
                       rstate = (payload.get("review") or {}).get("state", "").lower()
-                      event_type = {
-                          "approved": "review_approved",
-                          "changes_requested": "review_changes_requested",
-                      }.get(rstate, "")
-                      if not event_type:
-                          _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
+                      if action == "dismissed" or rstate == "dismissed":
+                          revs_res = subprocess.run(
+                              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_data['number']}/reviews?per_page=100"],
+                              capture_output=True, text=True,
+                          )
+                          if revs_res.returncode != 0 or not revs_res.stdout.strip():
+                              _skip(f"Unable to fetch PR #{pr_data['number']} reviews after dismissal; deferring fail-closed.")
+                          try:
+                              rev_pages = json.loads(revs_res.stdout)
+                          except json.JSONDecodeError:
+                              _skip(f"Malformed PR #{pr_data['number']} reviews payload after dismissal; deferring fail-closed.")
+                          all_reviews = []
+                          for page in (rev_pages if isinstance(rev_pages, list) else [rev_pages]):
+                              if isinstance(page, list):
+                                  all_reviews.extend(page)
+                              elif isinstance(page, dict):
+                                  all_reviews.append(page)
+                          event_type = derive_effective_review_event(reviews=all_reviews, commit_sha=commit_sha)
+                      else:
+                          event_type = {
+                              "approved": "review_approved",
+                              "changes_requested": "review_changes_requested",
+                          }.get(rstate, "")
+                          if not event_type:
+                              _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
                   elif action == "converted_to_draft":
                       event_type = "pr_drafted"
                   elif action == "ready_for_review":
@@ -444,9 +476,7 @@ jobs:
                   if conclusion not in ("success", "neutral", "skipped"):
                       event_type = "checks_failed"
                   else:
-                      # Aggregate all trusted same-repo workflow runs & check-runs for this exact commit before recording checks_passed
-                      any_failed = False
-                      any_pending = False
+                      # Aggregate latest trusted same-repo workflow runs & check-runs per workflow/context
                       runs_res = subprocess.run(
                           ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
                           capture_output=True, text=True,
@@ -470,30 +500,24 @@ jobs:
                           cr_pages = json.loads(cr_res.stdout)
                       except json.JSONDecodeError:
                           _skip(f"Malformed aggregate check API response for commit {commit_sha[:10]}; deferring checks_passed fail-closed.")
-                      for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages]):
-                          for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else []):
-                              wname = (wr.get("name") or "").lower()
-                              if "work-item progress" in wname:
-                                  continue
-                              wr_head = wr.get("head_repository") or {}
-                              if wr_head.get("fork", False) or (wr_head.get("full_name") or "").lower() != repo.lower():
-                                  continue
-                              if wr.get("status") != "completed":
-                                  any_pending = True
-                              elif (wr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
-                                  any_failed = True
-                      for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages]):
-                          for cr in (page.get("check_runs", []) if isinstance(page, dict) else []):
-                              cname = (cr.get("name") or "").lower()
-                              if "capture-progress" in cname or "work-item progress" in cname:
-                                  continue
-                              if cr.get("status") != "completed":
-                                  any_pending = True
-                              elif (cr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
-                                  any_failed = True
-                      if any_failed:
+                      all_runs = [
+                          wr
+                          for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages])
+                          for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else [])
+                      ]
+                      all_checks = [
+                          cr
+                          for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages])
+                          for cr in (page.get("check_runs", []) if isinstance(page, dict) else [])
+                      ]
+                      outcome = summarize_commit_validations(
+                          workflow_runs=all_runs,
+                          check_runs=all_checks,
+                          expected_repo=repo,
+                      )
+                      if outcome == "failed":
                           event_type = "checks_failed"
-                      elif any_pending:
+                      elif outcome == "pending":
                           _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate checks_passed.")
                       else:
                           event_type = "checks_passed"

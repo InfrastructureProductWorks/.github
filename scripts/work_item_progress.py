@@ -385,6 +385,110 @@ def is_trusted_artifact_provenance(
     return same_workflow or trusted_default_caller
 
 
+def summarize_commit_validations(
+    *,
+    workflow_runs: list[dict[str, Any]],
+    check_runs: list[dict[str, Any]],
+    expected_repo: str,
+) -> str:
+    """Reduce commit workflow runs and check-runs using only the latest execution per workflow/context.
+
+    Returns 'failed', 'pending', or 'passed'. Historical failed runs superseded by a newer
+    passing run of the same workflow/event or check context do not poison current validation.
+    """
+    latest_runs: dict[tuple[Any, str], tuple[tuple[int, int, str, int], dict[str, Any]]] = {}
+    for wr in workflow_runs:
+        if not isinstance(wr, dict):
+            continue
+        wname = (wr.get("name") or "").lower()
+        if "work-item progress" in wname:
+            continue
+        wr_head = wr.get("head_repository") or {}
+        if wr_head.get("fork", False) or (wr_head.get("full_name") or "").lower() != expected_repo.lower():
+            continue
+        wf_key = (wr.get("workflow_id") if wr.get("workflow_id") is not None else wname, (wr.get("event") or "").lower())
+        rank = (
+            int(wr.get("run_number") or 0),
+            int(wr.get("run_attempt") or 0),
+            str(wr.get("created_at") or ""),
+            int(wr.get("id") or 0),
+        )
+        prev = latest_runs.get(wf_key)
+        if prev is None or rank >= prev[0]:
+            latest_runs[wf_key] = (rank, wr)
+
+    latest_checks: dict[tuple[Any, str], tuple[tuple[str, int], dict[str, Any]]] = {}
+    for cr in check_runs:
+        if not isinstance(cr, dict):
+            continue
+        cname = (cr.get("name") or "").lower()
+        if "capture-progress" in cname or "work-item progress" in cname:
+            continue
+        app_id = (cr.get("app") or {}).get("id")
+        ck_key = (app_id, cname)
+        rank = (
+            str(cr.get("started_at") or cr.get("completed_at") or ""),
+            int(cr.get("id") or 0),
+        )
+        prev = latest_checks.get(ck_key)
+        if prev is None or rank >= prev[0]:
+            latest_checks[ck_key] = (rank, cr)
+
+    any_failed = False
+    any_pending = False
+    for _, wr in latest_runs.values():
+        if (wr.get("status") or "").lower() != "completed":
+            any_pending = True
+        elif (wr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+            any_failed = True
+    for _, cr in latest_checks.values():
+        if (cr.get("status") or "").lower() != "completed":
+            any_pending = True
+        elif (cr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+            any_failed = True
+
+    if any_failed:
+        return "failed"
+    if any_pending:
+        return "pending"
+    return "passed"
+
+
+def derive_effective_review_event(
+    *,
+    reviews: list[dict[str, Any]],
+    commit_sha: str,
+) -> str:
+    """Recompute effective PR review event from full review history for commit_sha.
+
+    Ignores comment-only submissions. Dismissals revoke prior decisions for that reviewer.
+    Approvals apply only to commit_sha; active changes_requested blocks until approved or dismissed.
+    Returns 'review_changes_requested', 'review_approved', or 'review_requested'.
+    """
+    ordered = sorted(
+        (r for r in reviews if isinstance(r, dict)),
+        key=lambda r: (str(r.get("submitted_at") or ""), int(r.get("id") or 0)),
+    )
+    by_reviewer: dict[str, tuple[str, str]] = {}
+    for rev in ordered:
+        state = (rev.get("state") or "").lower()
+        if state not in ("approved", "changes_requested", "dismissed"):
+            continue
+        user = rev.get("user") or {}
+        reviewer_key = str(user.get("id") or user.get("login") or f"anon-{rev.get('id', 0)}")
+        rev_sha = str(rev.get("commit_id") or "")
+        if state == "dismissed":
+            by_reviewer[reviewer_key] = ("dismissed", rev_sha)
+        else:
+            by_reviewer[reviewer_key] = (state, rev_sha)
+
+    if any(st == "changes_requested" for st, _ in by_reviewer.values()):
+        return "review_changes_requested"
+    if any(st == "approved" and sha == commit_sha for st, sha in by_reviewer.values()):
+        return "review_approved"
+    return "review_requested"
+
+
 def _facts_for_event(event_type: str, acceptance_outcome: str | None = None) -> dict[str, str | None]:
     facts: dict[str, str | None] = {domain: None for domain in FACT_DOMAINS}
     mapping: dict[str, tuple[str, str]] = {

@@ -26,9 +26,11 @@ from work_item_progress import (  # noqa: E402
     assert_trusted_publish_context,
     build_progress_event,
     carry_linkage_from_pr_or_commit,
+    derive_effective_review_event,
     extract_work_item_linkage,
     is_trusted_artifact_provenance,
     normalize_utc_timestamp,
+    summarize_commit_validations,
 )
 
 
@@ -849,6 +851,112 @@ class WorkItemProgressTests(unittest.TestCase):
                 is_fork=False,
                 require_head_repo=True,
             )
+
+    def test_summarize_commit_validations_uses_latest_run_per_context(self) -> None:
+        # Earlier failed run of workflow 10 superseded by newer passing rerun on same SHA -> passed!
+        runs = [
+            {
+                "id": 100, "workflow_id": 10, "name": "Validate", "event": "pull_request",
+                "run_number": 1, "run_attempt": 1, "created_at": "2026-11-29T10:00:00Z",
+                "status": "completed", "conclusion": "failure",
+                "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+            },
+            {
+                "id": 101, "workflow_id": 10, "name": "Validate", "event": "pull_request",
+                "run_number": 2, "run_attempt": 1, "created_at": "2026-11-29T10:05:00Z",
+                "status": "completed", "conclusion": "success",
+                "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+            },
+            # Fork run failure must be ignored
+            {
+                "id": 102, "workflow_id": 10, "name": "Validate", "event": "pull_request",
+                "run_number": 3, "run_attempt": 1, "created_at": "2026-11-29T10:06:00Z",
+                "status": "completed", "conclusion": "failure",
+                "head_repository": {"full_name": "attacker/example-service", "fork": True},
+            },
+        ]
+        checks = [
+            {
+                "id": 200, "name": "unit-tests", "app": {"id": 15368},
+                "started_at": "2026-11-29T10:00:00Z", "completed_at": "2026-11-29T10:01:00Z",
+                "status": "completed", "conclusion": "failure",
+            },
+            {
+                "id": 201, "name": "unit-tests", "app": {"id": 15368},
+                "started_at": "2026-11-29T10:05:00Z", "completed_at": "2026-11-29T10:06:00Z",
+                "status": "completed", "conclusion": "success",
+            },
+        ]
+        self.assertEqual(
+            summarize_commit_validations(workflow_runs=runs, check_runs=checks, expected_repo=SYNTHETIC_REPO),
+            "passed",
+        )
+        # If a different workflow (workflow_id 20) still failed on its latest run, aggregate is failed
+        runs_with_other_fail = runs + [{
+            "id": 103, "workflow_id": 20, "name": "Security", "event": "pull_request",
+            "run_number": 1, "run_attempt": 1, "created_at": "2026-11-29T10:06:00Z",
+            "status": "completed", "conclusion": "failure",
+            "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+        }]
+        self.assertEqual(
+            summarize_commit_validations(workflow_runs=runs_with_other_fail, check_runs=checks, expected_repo=SYNTHETIC_REPO),
+            "failed",
+        )
+        # If a newer check-run is in_progress, aggregate is pending
+        checks_pending = checks + [{
+            "id": 202, "name": "unit-tests", "app": {"id": 15368},
+            "started_at": "2026-11-29T10:07:00Z", "completed_at": None,
+            "status": "in_progress", "conclusion": None,
+        }]
+        self.assertEqual(
+            summarize_commit_validations(workflow_runs=runs, check_runs=checks_pending, expected_repo=SYNTHETIC_REPO),
+            "pending",
+        )
+
+    def test_derive_effective_review_event_handles_dismissal_and_comments(self) -> None:
+        # Approval dismissed -> reverts to review_requested
+        self.assertEqual(
+            derive_effective_review_event(
+                reviews=[
+                    {"id": 1, "state": "DISMISSED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:00:00Z", "user": {"id": 10}},
+                ],
+                commit_sha=SYNTHETIC_COMMIT_1,
+            ),
+            "review_requested",
+        )
+        # Alice approves, Bob requests changes, Bob's review is dismissed -> Alice's approval stands
+        self.assertEqual(
+            derive_effective_review_event(
+                reviews=[
+                    {"id": 1, "state": "APPROVED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:00:00Z", "user": {"id": 10}},
+                    {"id": 2, "state": "DISMISSED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:01:00Z", "user": {"id": 20}},
+                    {"id": 3, "state": "COMMENTED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:02:00Z", "user": {"id": 10}},
+                ],
+                commit_sha=SYNTHETIC_COMMIT_1,
+            ),
+            "review_approved",
+        )
+        # Active changes_requested overrides approval
+        self.assertEqual(
+            derive_effective_review_event(
+                reviews=[
+                    {"id": 1, "state": "APPROVED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:00:00Z", "user": {"id": 10}},
+                    {"id": 2, "state": "CHANGES_REQUESTED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:01:00Z", "user": {"id": 20}},
+                ],
+                commit_sha=SYNTHETIC_COMMIT_1,
+            ),
+            "review_changes_requested",
+        )
+        # Approval on an older commit does not satisfy newer head SHA
+        self.assertEqual(
+            derive_effective_review_event(
+                reviews=[
+                    {"id": 1, "state": "APPROVED", "commit_id": SYNTHETIC_COMMIT_1, "submitted_at": "2026-11-29T10:00:00Z", "user": {"id": 10}},
+                ],
+                commit_sha=SYNTHETIC_COMMIT_2,
+            ),
+            "review_requested",
+        )
 
 
 if __name__ == "__main__":
