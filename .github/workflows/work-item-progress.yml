@@ -369,32 +369,32 @@ jobs:
               if not event_type:
                   action = payload.get("action", "")
                   if ev_name == "pull_request_review":
-                      rstate = (payload.get("review") or {}).get("state", "").lower()
-                      if action == "dismissed" or rstate == "dismissed":
-                          revs_res = subprocess.run(
-                              ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_data['number']}/reviews?per_page=100"],
-                              capture_output=True, text=True,
-                          )
-                          if revs_res.returncode != 0 or not revs_res.stdout.strip():
-                              _skip(f"Unable to fetch PR #{pr_data['number']} reviews after dismissal; deferring fail-closed.")
-                          try:
-                              rev_pages = json.loads(revs_res.stdout)
-                          except json.JSONDecodeError:
-                              _skip(f"Malformed PR #{pr_data['number']} reviews payload after dismissal; deferring fail-closed.")
-                          all_reviews = []
-                          for page in (rev_pages if isinstance(rev_pages, list) else [rev_pages]):
-                              if isinstance(page, list):
-                                  all_reviews.extend(page)
-                              elif isinstance(page, dict):
-                                  all_reviews.append(page)
-                          event_type = derive_effective_review_event(reviews=all_reviews, commit_sha=commit_sha)
-                      else:
-                          event_type = {
-                              "approved": "review_approved",
-                              "changes_requested": "review_changes_requested",
-                          }.get(rstate, "")
-                          if not event_type:
-                              _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
+                      cur_rev = payload.get("review") or {}
+                      rstate = (cur_rev.get("state") or "").lower()
+                      if action != "dismissed" and rstate not in ("approved", "changes_requested", "dismissed"):
+                          _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
+                      revs_res = subprocess.run(
+                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_data['number']}/reviews?per_page=100"],
+                          capture_output=True, text=True,
+                      )
+                      if revs_res.returncode != 0 or not revs_res.stdout.strip():
+                          _skip(f"Unable to fetch PR #{pr_data['number']} reviews for aggregate decision; deferring fail-closed.")
+                      try:
+                          rev_pages = json.loads(revs_res.stdout)
+                      except json.JSONDecodeError:
+                          _skip(f"Malformed PR #{pr_data['number']} reviews payload; deferring fail-closed.")
+                      all_reviews = []
+                      seen_rev_ids = set()
+                      for page in (rev_pages if isinstance(rev_pages, list) else [rev_pages]):
+                          items = page if isinstance(page, list) else ([page] if isinstance(page, dict) else [])
+                          for item in items:
+                              if isinstance(item, dict):
+                                  all_reviews.append(item)
+                                  if item.get("id") is not None:
+                                      seen_rev_ids.add(item["id"])
+                      if cur_rev.get("id") is not None and cur_rev["id"] not in seen_rev_ids:
+                          all_reviews.append(cur_rev)
+                      event_type = derive_effective_review_event(reviews=all_reviews, commit_sha=commit_sha)
                   elif action == "converted_to_draft":
                       event_type = "pr_drafted"
                   elif action == "ready_for_review":
@@ -594,7 +594,7 @@ jobs:
               _skip("Deterministic source event timestamp unavailable; supply inputs.event_time explicitly.")
           event_time_utc = normalize_utc_timestamp(source_event_time)
 
-          # Resolve linkage: explicit input -> PR payload -> restored ledger -> associated PR/commit API
+          # Resolve PR slot and work-item linkage: explicit input -> PR payload -> restored ledger -> associated PR/commit API
           explicit_items = [
               k.strip() for k in os.environ.get("INPUT_WORK_ITEMS", "").split(",") if k.strip()
           ] or None
@@ -603,43 +603,71 @@ jobs:
               ledger_items = ledger.work_items_for_commit(repo, commit_sha)
               if ledger_items:
                   explicit_items = ledger_items
-              else:
-                  p_res = subprocess.run(
-                      ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=5"],
+
+          needs_pr_slot = pr_obj is None and ev_name in ("check_run", "check_suite", "workflow_run", "push")
+          if needs_pr_slot:
+              retained_pr = ledger.pr_for_commit(repo, commit_sha)
+              if retained_pr is not None:
+                  pr_obj = retained_pr
+                  pr_title = pr_title or str(retained_pr.get("title") or "")
+                  head_branch = head_branch or str(retained_pr.get("headBranch") or "")
+                  if retained_pr.get("url") and retained_pr["url"] not in evidence_links:
+                      evidence_links.append(retained_pr["url"])
+                  needs_pr_slot = False
+
+          if needs_pr_slot or (not explicit_items and not pr_data and not pr_title):
+              p_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=5"],
+                  capture_output=True, text=True,
+              )
+              if p_res.returncode != 0 and ev_name in ("check_run", "check_suite", "workflow_run"):
+                  _skip(f"Associated PR trust lookup failed for commit {commit_sha[:10]}; deferring fail-closed.")
+              if p_res.returncode == 0 and p_res.stdout.strip():
+                  assoc_prs = json.loads(p_res.stdout)
+                  if isinstance(assoc_prs, list) and assoc_prs:
+                      assoc = assoc_prs[0]
+                      if not assoc.get("merged_at"):
+                          a_head_obj = (assoc.get("head") or {}).get("repo") or {}
+                          try:
+                              assert_trusted_publish_context(
+                                  event_name=ev_name,
+                                  head_repo=a_head_obj.get("full_name"),
+                                  base_repo=repo,
+                                  is_fork=bool(a_head_obj.get("fork", False)),
+                                  require_head_repo=True,
+                              )
+                          except UnauthorizedPublishError as exc:
+                              _skip(f"Trust boundary: {exc}")
+                      pr_title = assoc.get("title") or pr_title
+                      pr_body = assoc.get("body") or pr_body
+                      head_branch = (assoc.get("head") or {}).get("ref") or head_branch
+                      assoc_url = assoc.get("html_url") or (
+                          f"https://github.com/{repo}/pull/{assoc['number']}" if assoc.get("number") else ""
+                      )
+                      if assoc_url and assoc_url not in evidence_links:
+                          evidence_links.append(assoc_url)
+                      if pr_obj is None and isinstance(assoc.get("number"), int) and assoc_url:
+                          a_merged = bool(assoc.get("merged_at"))
+                          a_draft = bool(assoc.get("draft", False))
+                          a_state = "merged" if a_merged else ("draft" if a_draft else ("closed_unmerged" if assoc.get("state") == "closed" else "open"))
+                          pr_obj = {
+                              "number": int(assoc["number"]),
+                              "url": assoc_url,
+                              "title": assoc.get("title") or pr_title,
+                              "headBranch": (assoc.get("head") or {}).get("ref") or head_branch,
+                              "baseBranch": (assoc.get("base") or {}).get("ref") or "main",
+                              "mergeStrategy": "merge" if a_merged else None,
+                              "state": a_state,
+                          }
+              if not explicit_items and not pr_data and not pr_title and not commit_msgs:
+                  c_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/commits/{commit_sha}"],
                       capture_output=True, text=True,
                   )
-                  if p_res.returncode != 0 and ev_name in ("check_run", "check_suite", "workflow_run"):
-                      _skip(f"Associated PR trust lookup failed for commit {commit_sha[:10]}; deferring fail-closed.")
-                  if p_res.returncode == 0 and p_res.stdout.strip():
-                      assoc_prs = json.loads(p_res.stdout)
-                      if isinstance(assoc_prs, list) and assoc_prs:
-                          assoc = assoc_prs[0]
-                          if not assoc.get("merged_at"):
-                              a_head_obj = (assoc.get("head") or {}).get("repo") or {}
-                              try:
-                                  assert_trusted_publish_context(
-                                      event_name=ev_name,
-                                      head_repo=a_head_obj.get("full_name"),
-                                      base_repo=repo,
-                                      is_fork=bool(a_head_obj.get("fork", False)),
-                                      require_head_repo=True,
-                                  )
-                              except UnauthorizedPublishError as exc:
-                                  _skip(f"Trust boundary: {exc}")
-                          pr_title = assoc.get("title") or pr_title
-                          pr_body = assoc.get("body") or pr_body
-                          head_branch = (assoc.get("head") or {}).get("ref") or head_branch
-                          if assoc.get("html_url") and assoc["html_url"] not in evidence_links:
-                              evidence_links.append(assoc["html_url"])
-                  if not commit_msgs:
-                      c_res = subprocess.run(
-                          ["gh", "api", f"repos/{repo}/commits/{commit_sha}"],
-                          capture_output=True, text=True,
-                      )
-                      if c_res.returncode == 0:
-                          c_msg = (json.loads(c_res.stdout).get("commit") or {}).get("message") or ""
-                          if c_msg:
-                              commit_msgs.append(c_msg)
+                  if c_res.returncode == 0 and c_res.stdout.strip():
+                      c_msg = (json.loads(c_res.stdout).get("commit") or {}).get("message") or ""
+                      if c_msg:
+                          commit_msgs.append(c_msg)
 
           linked = extract_work_item_linkage(
               pr_body=pr_body,

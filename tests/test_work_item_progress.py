@@ -958,6 +958,25 @@ class WorkItemProgressTests(unittest.TestCase):
             "review_requested",
         )
 
+    def test_pr_for_commit_recovers_latest_pr_slot_for_validation(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_body="Work-Item: IPW-411\n")
+        pr_meta = {
+            "number": 91, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/91",
+            "title": "Harden staging check", "headBranch": "feat/staging-check", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        recovered = ledger.pr_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_1)
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered["number"], 91)
+        self.assertEqual(recovered["state"], "merged")
+        self.assertIsNone(ledger.pr_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_2))
+
 
 if __name__ == "__main__":
     unittest.main()

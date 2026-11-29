@@ -732,6 +732,22 @@ class ProgressLedger:
                         found.append(wi)
         return found
 
+    def pr_for_commit(self, repository: str, commit_sha: str) -> dict[str, Any] | None:
+        """Return the latest retained PR object associated with a repository commit SHA."""
+        ordered = sorted(
+            self.state["events"],
+            key=lambda e: (_parse_utc_ns(e["eventTime"]), int(e["sequence"]), e["eventId"]),
+            reverse=True,
+        )
+        for ev in ordered:
+            if (
+                ev.get("repository") == repository
+                and ev.get("commitSha") == commit_sha
+                and isinstance(ev.get("pr"), dict)
+            ):
+                return deepcopy(ev["pr"])
+        return None
+
     def merge_events(self, events: list[dict[str, Any]]) -> int:
         """Losslessly merge events from concurrent/prior ledgers, deduplicating by eventId."""
         added = 0
