@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -21,6 +23,7 @@ from jira_progress_adapter import (  # noqa: E402
 from work_item_progress import (  # noqa: E402
     ProgressError,
     ProgressLedger,
+    RestoreDeferredError,
     SCHEMA_VERSION,
     UnauthorizedPublishError,
     assert_trusted_publish_context,
@@ -30,6 +33,7 @@ from work_item_progress import (  # noqa: E402
     extract_work_item_linkage,
     is_trusted_artifact_provenance,
     normalize_utc_timestamp,
+    reconcile_retained_artifacts,
     summarize_commit_validations,
 )
 
@@ -857,11 +861,21 @@ class WorkItemProgressTests(unittest.TestCase):
                 default_branch="main",
             )
         )
-        # Reject same-repo pull_request event artifact even with same repo ID
-        self.assertFalse(
+        # Authenticated same-repo pull_request from the trusted progress workflow (non-fork) is preserved
+        self.assertTrue(
             is_trusted_artifact_provenance(
                 artifact=base_artifact,
                 producing_run={**trusted_run, "event": "pull_request"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject same-repo pull_request from an unrelated workflow ID
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "event": "pull_request", "workflow_id": 888, "head_branch": "main"},
                 expected_repo=SYNTHETIC_REPO,
                 expected_workflow_id=777,
                 default_branch="main",
@@ -1313,6 +1327,192 @@ class WorkItemProgressTests(unittest.TestCase):
             acceptance_outcome="accepted",
         ))
         self.assertTrue(ledger.state["workItems"]["IPW-415"]["workItemDone"])
+
+    def test_reconcile_retained_artifacts_is_lossless_beyond_45_and_fails_closed(self) -> None:
+        linked = extract_work_item_linkage(pr_title="IPW-416 burst reconciliation")
+
+        def make_zip(files: dict[str, bytes]) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                for name, content in files.items():
+                    zf.writestr(name, content)
+            return buf.getvalue()
+
+        artifacts: list[dict] = []
+        runs: dict[int, dict] = {
+            9999: {
+                "id": 9999,
+                "workflow_id": 777,
+                "event": "push",
+                "status": "in_progress",
+                "conclusion": None,
+                "head_branch": "main",
+                "repository": {"full_name": SYNTHETIC_REPO, "default_branch": "main"},
+                "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+            }
+        }
+        zips: dict[int, bytes] = {}
+        for idx in range(1, 47):
+            aid = 1000 + idx
+            rid = 5000 + idx
+            ev = build_progress_event(
+                event_type="pr_opened",
+                event_time=f"2026-11-29T10:{idx:02d}:00Z",
+                sequence=idx,
+                repository=SYNTHETIC_REPO,
+                commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"],
+                linkage=linked["linkage"],
+                synthetic=True,
+                pr={
+                    "number": idx,
+                    "url": f"https://github.com/{SYNTHETIC_REPO}/pull/{idx}",
+                    "title": f"IPW-416 PR {idx}",
+                    "headBranch": f"feat/ipw-416-{idx}",
+                    "baseBranch": "main",
+                    "mergeStrategy": None,
+                    "state": "open",
+                },
+            )
+            artifacts.append({
+                "id": aid,
+                "name": f"work-item-progress-{rid}-1",
+                "expired": False,
+                "created_at": f"2026-11-29T10:{idx:02d}:05Z",
+                "workflow_run": {"id": rid, "repository_id": 42, "head_repository_id": 42},
+            })
+            runs[rid] = {
+                "id": rid,
+                "workflow_id": 777,
+                "event": "pull_request",
+                "status": "completed",
+                "conclusion": "cancelled",
+                "head_branch": f"feat/ipw-416-{idx}",
+                "repository": {"full_name": SYNTHETIC_REPO, "default_branch": "main"},
+                "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+            }
+            zips[aid] = make_zip({"event.json": json.dumps(ev).encode("utf-8")})
+
+        # Current run event (#47)
+        cur_ev = build_progress_event(
+            event_type="pr_opened",
+            event_time="2026-11-29T11:00:00Z",
+            sequence=47,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 47,
+                "url": f"https://github.com/{SYNTHETIC_REPO}/pull/47",
+                "title": "IPW-416 PR 47",
+                "headBranch": "feat/ipw-416-47",
+                "baseBranch": "main",
+                "mergeStrategy": None,
+                "state": "open",
+            },
+        )
+        ledger = ProgressLedger()
+        ledger.merge_events([cur_ev])
+
+        stats = reconcile_retained_artifacts(
+            ledger=ledger,
+            expected_repo=SYNTHETIC_REPO,
+            current_run_id=9999,
+            default_branch="main",
+            fetch_run_fn=lambda rid: runs[rid],
+            list_artifacts_fn=lambda q: [a for a in artifacts if a["name"] == "work-item-progress-ledger"] if "name=" in q else list(artifacts),
+            download_zip_fn=lambda aid: zips[aid],
+            skip_run_id=9999,
+        )
+        # All 46 prior snapshots + 1 current event = 47 (ZERO truncation!)
+        self.assertEqual(len(ledger.state["events"]), 47)
+        self.assertEqual(stats["mergedCount"], 46)
+        self.assertEqual(len(stats["mergedArtifactIds"]), 46)
+
+        # Next run with rolling ledger + 1 new snapshot (#48) downloads only 2 artifacts (ledger + #48)
+        ledger_aid = 2001
+        artifacts.append({
+            "id": ledger_aid,
+            "name": "work-item-progress-ledger",
+            "expired": False,
+            "created_at": "2026-11-29T11:00:10Z",
+            "workflow_run": {"id": 9999, "repository_id": 42, "head_repository_id": 42},
+        })
+        runs[9999] = {**runs[9999], "status": "completed", "conclusion": "success"}
+        zips[ledger_aid] = make_zip({
+            "ledger.json": json.dumps(ledger.state).encode("utf-8"),
+            "reconcile-meta.json": json.dumps({
+                "mergedArtifactIds": stats["mergedArtifactIds"],
+                "mergedLedgerIds": stats["mergedLedgerIds"],
+            }).encode("utf-8"),
+        })
+        ev48 = build_progress_event(
+            event_type="pr_opened",
+            event_time="2026-11-29T11:05:00Z",
+            sequence=48,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 48,
+                "url": f"https://github.com/{SYNTHETIC_REPO}/pull/48",
+                "title": "IPW-416 PR 48",
+                "headBranch": "feat/ipw-416-48",
+                "baseBranch": "main",
+                "mergeStrategy": None,
+                "state": "open",
+            },
+        )
+        artifacts.append({
+            "id": 1048,
+            "name": "work-item-progress-5048-1",
+            "expired": False,
+            "created_at": "2026-11-29T11:05:05Z",
+            "workflow_run": {"id": 5048, "repository_id": 42, "head_repository_id": 42},
+        })
+        runs[5048] = {**runs[5001], "id": 5048}
+        zips[1048] = make_zip({"event.json": json.dumps(ev48).encode("utf-8")})
+        runs[10000] = {**runs[9999], "id": 10000, "status": "in_progress", "conclusion": None}
+
+        downloaded: list[int] = []
+        ledger2 = ProgressLedger()
+        reconcile_retained_artifacts(
+            ledger=ledger2,
+            expected_repo=SYNTHETIC_REPO,
+            current_run_id=10000,
+            default_branch="main",
+            fetch_run_fn=lambda rid: runs[rid],
+            list_artifacts_fn=lambda q: [a for a in artifacts if a["name"] == "work-item-progress-ledger"] if "name=" in q else list(artifacts),
+            download_zip_fn=lambda aid: (downloaded.append(aid), zips[aid])[1],
+        )
+        self.assertEqual(len(ledger2.state["events"]), 48)
+        self.assertEqual(downloaded, [ledger_aid, 1048])
+
+        # Fail-closed when API listing or ZIP download fails
+        with self.assertRaises(RestoreDeferredError):
+            reconcile_retained_artifacts(
+                ledger=ProgressLedger(),
+                expected_repo=SYNTHETIC_REPO,
+                current_run_id=10000,
+                default_branch="main",
+                fetch_run_fn=lambda rid: runs[rid],
+                list_artifacts_fn=lambda _q: (_ for _ in ()).throw(RuntimeError("rate limit")),
+                download_zip_fn=lambda aid: zips[aid],
+            )
+        with self.assertRaises(RestoreDeferredError):
+            reconcile_retained_artifacts(
+                ledger=ProgressLedger(),
+                expected_repo=SYNTHETIC_REPO,
+                current_run_id=10000,
+                default_branch="main",
+                fetch_run_fn=lambda rid: runs[rid],
+                list_artifacts_fn=lambda q: [a for a in artifacts if a["name"] == "work-item-progress-ledger"] if "name=" in q else list(artifacts),
+                download_zip_fn=lambda _aid: (_ for _ in ()).throw(RuntimeError("503")),
+            )
 
 
 if __name__ == "__main__":

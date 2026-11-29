@@ -19,14 +19,17 @@ Security and governance invariants:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
 import sys
 from typing import Any
+import zipfile
 
 SCHEMA_VERSION = "ipw.work-item-progress-event/v1"
 LEDGER_SCHEMA_VERSION = "ipw.work-item-progress-ledger/v1"
@@ -104,6 +107,10 @@ class ProgressError(ValueError):
 
 class UnauthorizedPublishError(PermissionError):
     """Raised when an untrusted/forked PR attempts privileged progress publication."""
+
+
+class RestoreDeferredError(RuntimeError):
+    """Raised when retained ledger restoration fails and publication must defer fail-closed."""
 
 
 def _sanitize_text(value: Any, *, max_chars: int = MAX_TEXT_CHARS) -> str:
@@ -361,8 +368,6 @@ def is_trusted_artifact_provenance(
     if repo_id is not None and head_repo_id is not None and head_repo_id != repo_id:
         return False
     ev = (producing_run.get("event") or "").lower()
-    if ev == "pull_request":
-        return False
     run_status = (producing_run.get("status") or "completed").lower()
     if run_status == "completed":
         if (producing_run.get("conclusion") or "").lower() not in ("success", "failure", "cancelled"):
@@ -390,6 +395,188 @@ def is_trusted_artifact_provenance(
         and ev in TRUSTED_DEFAULT_BRANCH_CALLER_EVENTS
     )
     return same_workflow or trusted_default_caller
+
+
+def reconcile_retained_artifacts(
+    *,
+    ledger: ProgressLedger,
+    expected_repo: str,
+    current_run_id: int,
+    default_branch: str | None,
+    fetch_run_fn: Callable[[int], dict[str, Any]],
+    list_artifacts_fn: Callable[[str], list[dict[str, Any]]],
+    download_zip_fn: Callable[[int], bytes],
+    skip_run_id: int | None = None,
+) -> dict[str, Any]:
+    """Losslessly reconcile all authenticated retained ledgers and uncovered per-run snapshots.
+
+    Raises RestoreDeferredError on any API, JSON, ZIP, or schema error so callers fail closed
+    instead of publishing a partial or empty ledger. Uses reconcile-meta.json inside rolling
+    ledger artifacts to skip already-covered artifacts without ever truncating uncovered history.
+    """
+    try:
+        cur_json = fetch_run_fn(current_run_id)
+    except Exception as exc:
+        raise RestoreDeferredError(f"failed to query current workflow run {current_run_id}: {exc}") from exc
+    if not isinstance(cur_json, dict) or not isinstance(cur_json.get("workflow_id"), int):
+        raise RestoreDeferredError(f"missing trusted integer workflow_id on current workflow run {current_run_id}")
+    current_workflow_id = cur_json["workflow_id"]
+    resolved_default_branch = default_branch or (cur_json.get("repository") or {}).get("default_branch") or None
+
+    seen_ids: set[int] = set()
+    ledger_candidates: list[dict[str, Any]] = []
+    per_run_candidates: list[dict[str, Any]] = []
+    for query in (
+        f"repos/{expected_repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
+        f"repos/{expected_repo}/actions/artifacts?per_page=100",
+    ):
+        try:
+            items = list_artifacts_fn(query)
+        except Exception as exc:
+            raise RestoreDeferredError(f"failed to list repository artifacts via {query}: {exc}") from exc
+        if not isinstance(items, list):
+            raise RestoreDeferredError(f"unexpected artifact listing payload from {query}")
+        for art in items:
+            if not isinstance(art, dict):
+                continue
+            aid = art.get("id")
+            if not isinstance(aid, int) or aid in seen_ids or art.get("expired", False):
+                continue
+            aname = str(art.get("name", ""))
+            if aname == "work-item-progress-ledger":
+                seen_ids.add(aid)
+                ledger_candidates.append(art)
+            elif aname.startswith("work-item-progress-"):
+                seen_ids.add(aid)
+                per_run_candidates.append(art)
+
+    ledger_candidates.sort(key=lambda a: (str(a.get("created_at", "")), int(a["id"])), reverse=True)
+    per_run_candidates.sort(key=lambda a: (str(a.get("created_at", "")), int(a["id"])), reverse=True)
+
+    run_cache: dict[int, dict[str, Any]] = {}
+    rejected_untrusted = 0
+    covered_ledger_ids: set[int] = set()
+    covered_artifact_ids: set[int] = set()
+    trusted_count = 0
+    merged_count = 0
+
+    def _authenticate(art: dict[str, Any]) -> bool:
+        nonlocal rejected_untrusted
+        art_wr = art.get("workflow_run") or {}
+        wr_id = art_wr.get("id")
+        if not isinstance(wr_id, int):
+            rejected_untrusted += 1
+            return False
+        if (
+            art_wr.get("repository_id") is not None
+            and art_wr.get("head_repository_id") is not None
+            and art_wr.get("head_repository_id") != art_wr.get("repository_id")
+        ):
+            rejected_untrusted += 1
+            return False
+        if wr_id not in run_cache:
+            try:
+                r_json = fetch_run_fn(wr_id)
+            except Exception as exc:
+                raise RestoreDeferredError(
+                    f"failed to query producing workflow run {wr_id} for artifact {art.get('id')}: {exc}"
+                ) from exc
+            if not isinstance(r_json, dict):
+                raise RestoreDeferredError(f"unexpected payload from producing workflow run {wr_id}")
+            run_cache[wr_id] = r_json
+        if not is_trusted_artifact_provenance(
+            artifact=art,
+            producing_run=run_cache[wr_id],
+            expected_repo=expected_repo,
+            expected_workflow_id=current_workflow_id,
+            default_branch=resolved_default_branch,
+        ):
+            rejected_untrusted += 1
+            return False
+        return True
+
+    def _download_and_merge(art: dict[str, Any], *, is_ledger: bool) -> None:
+        nonlocal merged_count, trusted_count
+        aid = int(art["id"])
+        try:
+            raw_zip = download_zip_fn(aid)
+        except Exception as exc:
+            raise RestoreDeferredError(
+                f"failed to download trusted artifact {aid} ({art.get('name')}): {exc}"
+            ) from exc
+        if not raw_zip:
+            raise RestoreDeferredError(f"empty download for trusted artifact {aid} ({art.get('name')})")
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as zf:
+                names = zf.namelist()
+                if "ledger.json" in names:
+                    data = json.loads(zf.read("ledger.json").decode("utf-8"))
+                    if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+                        raise RestoreDeferredError(f"malformed ledger.json in trusted artifact {aid}")
+                    scoped = [
+                        ev for ev in data["events"]
+                        if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == expected_repo.lower()
+                    ]
+                    merged_count += ledger.merge_events(scoped)
+                elif "event.json" in names:
+                    ev = json.loads(zf.read("event.json").decode("utf-8"))
+                    if not isinstance(ev, dict):
+                        raise RestoreDeferredError(f"malformed event.json in trusted artifact {aid}")
+                    if str(ev.get("repository", "")).lower() == expected_repo.lower():
+                        merged_count += ledger.merge_events([ev])
+                else:
+                    raise RestoreDeferredError(
+                        f"trusted artifact {aid} contained neither ledger.json nor event.json"
+                    )
+                if is_ledger and "reconcile-meta.json" in names:
+                    meta = json.loads(zf.read("reconcile-meta.json").decode("utf-8"))
+                    if not isinstance(meta, dict):
+                        raise RestoreDeferredError(f"malformed reconcile-meta.json in trusted artifact {aid}")
+                    for mid in meta.get("mergedArtifactIds", []):
+                        if isinstance(mid, int):
+                            covered_artifact_ids.add(mid)
+                    for lid in meta.get("mergedLedgerIds", []):
+                        if isinstance(lid, int):
+                            covered_ledger_ids.add(lid)
+        except RestoreDeferredError:
+            raise
+        except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+            raise RestoreDeferredError(f"failed to parse trusted artifact {aid}: {exc}") from exc
+        trusted_count += 1
+
+    # 1. Reconcile newest uncovered trusted rolling ledgers first so covered snapshots are skipped cleanly
+    for art in ledger_candidates:
+        aid = int(art["id"])
+        if aid in covered_ledger_ids:
+            continue
+        if not _authenticate(art):
+            continue
+        _download_and_merge(art, is_ledger=True)
+        covered_ledger_ids.add(aid)
+
+    # 2. Reconcile EVERY non-expired trusted per-run snapshot not yet covered by a reconciled ledger (no truncation)
+    for art in per_run_candidates:
+        aid = int(art["id"])
+        if aid in covered_artifact_ids:
+            continue
+        art_wr = art.get("workflow_run") or {}
+        if skip_run_id is not None and art_wr.get("id") == skip_run_id:
+            covered_artifact_ids.add(aid)
+            continue
+        if not _authenticate(art):
+            continue
+        _download_and_merge(art, is_ledger=False)
+        covered_artifact_ids.add(aid)
+
+    active_ledger_ids = {int(a["id"]) for a in ledger_candidates}
+    active_per_run_ids = {int(a["id"]) for a in per_run_candidates}
+    return {
+        "mergedCount": merged_count,
+        "trustedCount": trusted_count,
+        "rejectedUntrusted": rejected_untrusted,
+        "mergedArtifactIds": sorted(covered_artifact_ids & active_per_run_ids),
+        "mergedLedgerIds": sorted(covered_ledger_ids & active_ledger_ids),
+    }
 
 
 def summarize_commit_validations(
