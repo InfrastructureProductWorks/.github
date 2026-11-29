@@ -13,3 +13,9 @@ Work-Item:
 - [ ] Relevant local/CI tests pass on the exact PR head
 - [ ] Negative/boundary cases verified where applicable
 - [ ] No secrets, live credentials, or unverified production claims included
+
+## Production code documentation
+
+- [ ] Link the Markdown notes for each changed production component. Update them for behavior changes or explain why the existing notes still apply. Mark this item N/A for changes outside production code.
+
+See the [IPW contribution standard](https://github.com/InfrastructureProductWorks/.github/blob/main/CONTRIBUTING.md).
