@@ -1999,6 +1999,46 @@ class WorkItemProgressTests(unittest.TestCase):
         ))
         self.assertTrue(ledger.state["workItems"]["IPW-419"]["workItemDone"])
 
+    def test_superseded_pr_head_resolves_to_current_work_item_and_blocks_resurrection(self) -> None:
+        ledger = ProgressLedger()
+        aa = extract_work_item_linkage(pr_body="Work-Item: AA-20")
+        bb = extract_work_item_linkage(pr_body="Work-Item: BB-20")
+        pr_open = {
+            "number": 601, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/601",
+            "title": "PR 601", "headBranch": "feat/601", "baseBranch": "main",
+            "mergeStrategy": None, "state": "open",
+        }
+        pr_merged = {**pr_open, "mergeStrategy": "merge", "state": "merged"}
+        ledger.ingest(build_progress_event(
+            event_type="pr_opened", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_open,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_merged,
+        ))
+        # Re-link merged PR from AA-20 -> BB-20
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:08:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True, pr=pr_merged,
+        ))
+        # Historical pre-merge head A MUST resolve to BB-20 (current PR association), NOT obsolete AA-20!
+        self.assertEqual(ledger.work_items_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_1), ["BB-20"])
+        self.assertNotIn(f"{SYNTHETIC_REPO}#601", ledger.state["workItems"]["AA-20"]["pullRequests"])
+
+        # Even if a delayed check arrives carrying obsolete AA-20 linkage, it MUST NOT resurrect PR #601 into AA-20!
+        stale_rec = ledger.ingest(build_progress_event(
+            event_type="checks_passed", event_time="2026-11-29T10:09:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_open,
+        ))
+        self.assertEqual(stale_rec["status"], "stale_ignored_for_state")
+        self.assertNotIn(f"{SYNTHETIC_REPO}#601", ledger.state["workItems"]["AA-20"]["pullRequests"])
+        self.assertIn(f"{SYNTHETIC_REPO}#601", ledger.state["workItems"]["BB-20"]["pullRequests"])
+
 
 if __name__ == "__main__":
     unittest.main()

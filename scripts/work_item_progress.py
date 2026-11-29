@@ -950,12 +950,15 @@ class ProgressLedger:
             fh.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
 
     def work_items_for_commit(self, repository: str, commit_sha: str) -> list[str]:
-        """Return currently linked work items associated with a repository commit SHA."""
+        """Return currently linked work items associated with a repository commit SHA (including superseded PR heads)."""
         current: list[str] = []
         matched_pr_slot = False
         for wi, rec in self.state.get("workItems", {}).items():
             for pr_slot in (rec.get("pullRequests") or {}).values():
-                if pr_slot.get("repository") == repository and pr_slot.get("commitSha") == commit_sha:
+                if pr_slot.get("repository") == repository and (
+                    pr_slot.get("commitSha") == commit_sha
+                    or commit_sha in (pr_slot.get("supersededCommits") or [])
+                ):
                     matched_pr_slot = True
                     if wi != "_UNLINKED_" and wi not in current:
                         current.append(wi)
@@ -1070,29 +1073,33 @@ class ProgressLedger:
             # PR-scoped facts: code/review/validation bound to exact current PR commitSha
             if event.get("pr") is not None:
                 pr_key = f"{event['repository']}#{event['pr']['number']}"
-                if pr_key not in record["pullRequests"] and existing_pr_slot is not None:
-                    record["pullRequests"][pr_key] = deepcopy(existing_pr_slot)
-                pr_slot = record["pullRequests"].setdefault(
-                    pr_key,
-                    {
-                        "repository": event["repository"],
-                        "number": event["pr"]["number"],
-                        "url": event["pr"]["url"],
-                        "headBranch": event["pr"]["headBranch"],
-                        "commitSha": event["commitSha"],
-                        "supersededCommits": [],
-                        "validatedCommitSha": None,
-                        "reviewedCommitSha": None,
-                        "facts": {
-                            "code": None,
-                            "review": None,
-                            "validation": None,
-                        },
-                        "watermarks": {},
-                    },
-                )
                 code_val = event["facts"].get("code")
-                if code_val is not None:
+                if pr_key not in record["pullRequests"] and existing_pr_slot is not None and code_val is None:
+                    stale_domains.append(f"{wi}:{pr_key}:obsolete-pr-linkage")
+                    pr_slot = None
+                else:
+                    if pr_key not in record["pullRequests"] and existing_pr_slot is not None:
+                        record["pullRequests"][pr_key] = deepcopy(existing_pr_slot)
+                    pr_slot = record["pullRequests"].setdefault(
+                        pr_key,
+                        {
+                            "repository": event["repository"],
+                            "number": event["pr"]["number"],
+                            "url": event["pr"]["url"],
+                            "headBranch": event["pr"]["headBranch"],
+                            "commitSha": event["commitSha"],
+                            "supersededCommits": [],
+                            "validatedCommitSha": None,
+                            "reviewedCommitSha": None,
+                            "facts": {
+                                "code": None,
+                                "review": None,
+                                "validation": None,
+                            },
+                            "watermarks": {},
+                        },
+                    )
+                if pr_slot is not None and code_val is not None:
                     prev_code = pr_slot["facts"]["code"]
                     prev_commit = pr_slot["commitSha"]
                     pr_slot["facts"]["code"] = code_val
@@ -1122,27 +1129,28 @@ class ProgressLedger:
                         }
                     applied_domains.append(f"{wi}:{pr_key}:code={code_val}")
 
-                for domain, rev_field in (("review", "reviewedCommitSha"), ("validation", "validatedCommitSha")):
-                    val = event["facts"].get(domain)
-                    if val is None:
-                        continue
-                    if event["commitSha"] != pr_slot["commitSha"]:
-                        if event["commitSha"] in pr_slot["supersededCommits"]:
-                            stale_domains.append(f"{wi}:{pr_key}:{domain}-superseded-commit")
+                if pr_slot is not None:
+                    for domain, rev_field in (("review", "reviewedCommitSha"), ("validation", "validatedCommitSha")):
+                        val = event["facts"].get(domain)
+                        if val is None:
                             continue
-                        if pr_slot["facts"]["code"] is not None:
-                            # A check/review for a different non-superseded commit must not rewind the PR's current commit
-                            stale_domains.append(f"{wi}:{pr_key}:{domain}-commit-mismatch")
-                            continue
-                    pr_slot["facts"][domain] = val
-                    pr_slot[rev_field] = event["commitSha"]
-                    pr_slot["watermarks"][domain] = {
-                        "ns": event_ns,
-                        "seq": seq,
-                        "eventTime": event["eventTime"],
-                        "eventId": event_id,
-                    }
-                    applied_domains.append(f"{wi}:{pr_key}:{domain}={val}")
+                        if event["commitSha"] != pr_slot["commitSha"]:
+                            if event["commitSha"] in pr_slot["supersededCommits"]:
+                                stale_domains.append(f"{wi}:{pr_key}:{domain}-superseded-commit")
+                                continue
+                            if pr_slot["facts"]["code"] is not None:
+                                # A check/review for a different non-superseded commit must not rewind the PR's current commit
+                                stale_domains.append(f"{wi}:{pr_key}:{domain}-commit-mismatch")
+                                continue
+                        pr_slot["facts"][domain] = val
+                        pr_slot[rev_field] = event["commitSha"]
+                        pr_slot["watermarks"][domain] = {
+                            "ns": event_ns,
+                            "seq": seq,
+                            "eventTime": event["eventTime"],
+                            "eventId": event_id,
+                        }
+                        applied_domains.append(f"{wi}:{pr_key}:{domain}={val}")
 
             # Environment-scoped facts: deployment & verification bound to exact candidate
             if event.get("environment") is not None:
