@@ -977,6 +977,62 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(recovered["state"], "merged")
         self.assertIsNone(ledger.pr_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_2))
 
+    def test_superseded_deployment_terminal_status_preserves_newer_verified_deployment(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-412 overlapping deployment protection")
+        pr_meta = {
+            "number": 92, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/92",
+            "title": "IPW-412", "headBranch": "feat/ipw-412", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            ),
+            build_progress_event(
+                event_type="deployment_started", event_time="2026-11-29T10:01:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+            ),
+            build_progress_event(
+                event_type="deployment_started", event_time="2026-11-29T10:02:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None},
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:03:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:04:00Z", sequence=5,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None},
+            ),
+        ):
+            ledger.ingest(ev)
+        # Late failure of superseded deployment A must NOT overwrite B or clear B's verification
+        r_late = ledger.ingest(build_progress_event(
+            event_type="deployment_failed", event_time="2026-11-29T10:05:00Z", sequence=6,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+        ))
+        self.assertEqual(r_late["status"], "stale_ignored_for_state")
+        wi = ledger.state["workItems"]["IPW-412"]
+        env_slot = wi["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env_slot["deploymentId"], "dep-B")
+        self.assertEqual(env_slot["commitSha"], SYNTHETIC_COMMIT_2)
+        self.assertEqual(env_slot["facts"]["deployment"], "succeeded")
+        self.assertEqual(env_slot["facts"]["verification"], "passed")
+        self.assertTrue(wi["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -501,6 +501,9 @@
           "environment": "test-staging",
           "commitSha": "1111111111111111111111111111111111111111",
           "deploymentId": "dep-synth-103",
+          "supersededDeploymentIds": [
+            "dep-synth-101"
+          ],
           "artifact": {
             "name": "example-service-oci",
             "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

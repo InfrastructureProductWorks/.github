@@ -880,6 +880,7 @@ class ProgressLedger:
                         "environment": event["environment"]["name"],
                         "commitSha": event["commitSha"],
                         "deploymentId": ev_dep_id,
+                        "supersededDeploymentIds": [],
                         "artifact": deepcopy(ev_art) if ev_art is not None else None,
                         "verifiedCommitSha": None,
                         "verifiedArtifactDigest": None,
@@ -894,47 +895,57 @@ class ProgressLedger:
                 dep_val = event["facts"].get("deployment")
                 ver_val = event["facts"].get("verification")
                 if dep_val is not None:
-                    prev_commit = env_slot["commitSha"]
-                    prev_dep_id = env_slot.get("deploymentId")
-                    prev_art_digest = (
-                        env_slot["artifact"]["digest"]
-                        if isinstance(env_slot.get("artifact"), dict)
-                        else None
-                    )
-                    candidate_changed = (
-                        prev_commit != event["commitSha"]
-                        or (ev_dep_id is not None and prev_dep_id is not None and prev_dep_id != ev_dep_id)
-                        or (ev_art_digest is not None and prev_art_digest != ev_art_digest)
-                    )
-                    env_slot["facts"]["deployment"] = dep_val
-                    env_slot["commitSha"] = event["commitSha"]
-                    if ev_dep_id is not None:
-                        env_slot["deploymentId"] = ev_dep_id
-                    elif candidate_changed:
-                        env_slot["deploymentId"] = None
-                    if ev_art is not None:
-                        env_slot["artifact"] = deepcopy(ev_art)
-                    elif candidate_changed:
-                        env_slot["artifact"] = None
-                    env_slot["watermarks"]["deployment"] = {
-                        "ns": event_ns,
-                        "seq": seq,
-                        "eventTime": event["eventTime"],
-                        "eventId": event_id,
-                    }
-                    applied_domains.append(f"{wi}:{env_key}:deployment={dep_val}")
-                    if dep_val in ("in_progress", "failed") or (
-                        dep_val == "succeeded" and (
-                            candidate_changed
-                            or env_slot.get("verifiedCommitSha") != event["commitSha"]
-                            or (ev_dep_id is not None and env_slot.get("verifiedDeploymentId") != ev_dep_id)
-                            or (ev_art_digest is not None and env_slot.get("verifiedArtifactDigest") != ev_art_digest)
+                    if ev_dep_id is not None and ev_dep_id in env_slot["supersededDeploymentIds"]:
+                        stale_domains.append(f"{wi}:{env_key}:deployment-superseded-id")
+                    else:
+                        prev_commit = env_slot["commitSha"]
+                        prev_dep_id = env_slot.get("deploymentId")
+                        prev_art_digest = (
+                            env_slot["artifact"]["digest"]
+                            if isinstance(env_slot.get("artifact"), dict)
+                            else None
                         )
-                    ):
-                        env_slot["facts"]["verification"] = "none"
-                        env_slot["verifiedCommitSha"] = None
-                        env_slot["verifiedArtifactDigest"] = None
-                        env_slot["verifiedDeploymentId"] = None
+                        candidate_changed = (
+                            prev_commit != event["commitSha"]
+                            or (ev_dep_id is not None and prev_dep_id is not None and prev_dep_id != ev_dep_id)
+                            or (ev_art_digest is not None and prev_art_digest != ev_art_digest)
+                        )
+                        if (
+                            prev_dep_id is not None
+                            and ev_dep_id is not None
+                            and prev_dep_id != ev_dep_id
+                            and prev_dep_id not in env_slot["supersededDeploymentIds"]
+                        ):
+                            env_slot["supersededDeploymentIds"].append(prev_dep_id)
+                        env_slot["facts"]["deployment"] = dep_val
+                        env_slot["commitSha"] = event["commitSha"]
+                        if ev_dep_id is not None:
+                            env_slot["deploymentId"] = ev_dep_id
+                        elif candidate_changed:
+                            env_slot["deploymentId"] = None
+                        if ev_art is not None:
+                            env_slot["artifact"] = deepcopy(ev_art)
+                        elif candidate_changed:
+                            env_slot["artifact"] = None
+                        env_slot["watermarks"]["deployment"] = {
+                            "ns": event_ns,
+                            "seq": seq,
+                            "eventTime": event["eventTime"],
+                            "eventId": event_id,
+                        }
+                        applied_domains.append(f"{wi}:{env_key}:deployment={dep_val}")
+                        if dep_val in ("in_progress", "failed") or (
+                            dep_val == "succeeded" and (
+                                candidate_changed
+                                or env_slot.get("verifiedCommitSha") != event["commitSha"]
+                                or (ev_dep_id is not None and env_slot.get("verifiedDeploymentId") != ev_dep_id)
+                                or (ev_art_digest is not None and env_slot.get("verifiedArtifactDigest") != ev_art_digest)
+                            )
+                        ):
+                            env_slot["facts"]["verification"] = "none"
+                            env_slot["verifiedCommitSha"] = None
+                            env_slot["verifiedArtifactDigest"] = None
+                            env_slot["verifiedDeploymentId"] = None
 
                 if ver_val is not None:
                     current_art_digest = (
@@ -944,18 +955,21 @@ class ProgressLedger:
                     )
                     current_dep_id = env_slot.get("deploymentId")
                     matches_current = (
-                        env_slot["facts"]["deployment"] is None
-                        or (
-                            env_slot["commitSha"] == event["commitSha"]
-                            and (
-                                ev_dep_id is None
-                                or current_dep_id is None
-                                or ev_dep_id == current_dep_id
-                            )
-                            and (
-                                ev_art_digest is None
-                                or current_art_digest is None
-                                or ev_art_digest == current_art_digest
+                        not (ev_dep_id is not None and ev_dep_id in env_slot["supersededDeploymentIds"])
+                        and (
+                            env_slot["facts"]["deployment"] is None
+                            or (
+                                env_slot["commitSha"] == event["commitSha"]
+                                and (
+                                    ev_dep_id is None
+                                    or current_dep_id is None
+                                    or ev_dep_id == current_dep_id
+                                )
+                                and (
+                                    ev_art_digest is None
+                                    or current_art_digest is None
+                                    or ev_art_digest == current_art_digest
+                                )
                             )
                         )
                     )
