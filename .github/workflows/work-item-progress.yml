@@ -449,33 +449,46 @@ jobs:
                           ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
                           capture_output=True, text=True,
                       )
-                      if runs_res.returncode == 0 and runs_res.stdout.strip():
-                          for page in json.loads(runs_res.stdout):
-                              for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else []):
-                                  wname = (wr.get("name") or "").lower()
-                                  if "work-item progress" in wname:
-                                      continue
-                                  wr_head = wr.get("head_repository") or {}
-                                  if wr_head.get("fork", False) or (wr_head.get("full_name") or "").lower() != repo.lower():
-                                      continue
-                                  if wr.get("status") != "completed":
-                                      any_pending = True
-                                  elif (wr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
-                                      any_failed = True
                       cr_res = subprocess.run(
                           ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit_sha}/check-runs?per_page=100"],
                           capture_output=True, text=True,
                       )
-                      if cr_res.returncode == 0 and cr_res.stdout.strip():
-                          for page in json.loads(cr_res.stdout):
-                              for cr in (page.get("check_runs", []) if isinstance(page, dict) else []):
-                                  cname = (cr.get("name") or "").lower()
-                                  if "capture-progress" in cname or "work-item progress" in cname:
-                                      continue
-                                  if cr.get("status") != "completed":
-                                      any_pending = True
-                                  elif (cr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
-                                      any_failed = True
+                      if (
+                          runs_res.returncode != 0
+                          or not runs_res.stdout.strip()
+                          or cr_res.returncode != 0
+                          or not cr_res.stdout.strip()
+                      ):
+                          _skip(
+                              f"Aggregate check/workflow lookup failed for commit {commit_sha[:10]} "
+                              f"(runs_rc={runs_res.returncode}, checks_rc={cr_res.returncode}); deferring checks_passed fail-closed."
+                          )
+                      try:
+                          runs_pages = json.loads(runs_res.stdout)
+                          cr_pages = json.loads(cr_res.stdout)
+                      except json.JSONDecodeError:
+                          _skip(f"Malformed aggregate check API response for commit {commit_sha[:10]}; deferring checks_passed fail-closed.")
+                      for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages]):
+                          for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else []):
+                              wname = (wr.get("name") or "").lower()
+                              if "work-item progress" in wname:
+                                  continue
+                              wr_head = wr.get("head_repository") or {}
+                              if wr_head.get("fork", False) or (wr_head.get("full_name") or "").lower() != repo.lower():
+                                  continue
+                              if wr.get("status") != "completed":
+                                  any_pending = True
+                              elif (wr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+                                  any_failed = True
+                      for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages]):
+                          for cr in (page.get("check_runs", []) if isinstance(page, dict) else []):
+                              cname = (cr.get("name") or "").lower()
+                              if "capture-progress" in cname or "work-item progress" in cname:
+                                  continue
+                              if cr.get("status") != "completed":
+                                  any_pending = True
+                              elif (cr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+                                  any_failed = True
                       if any_failed:
                           event_type = "checks_failed"
                       elif any_pending:
@@ -564,7 +577,9 @@ jobs:
                       ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=5"],
                       capture_output=True, text=True,
                   )
-                  if p_res.returncode == 0:
+                  if p_res.returncode != 0 and ev_name in ("check_run", "check_suite", "workflow_run"):
+                      _skip(f"Associated PR trust lookup failed for commit {commit_sha[:10]}; deferring fail-closed.")
+                  if p_res.returncode == 0 and p_res.stdout.strip():
                       assoc_prs = json.loads(p_res.stdout)
                       if isinstance(assoc_prs, list) and assoc_prs:
                           assoc = assoc_prs[0]
