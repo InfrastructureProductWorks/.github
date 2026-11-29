@@ -929,6 +929,28 @@ class WorkItemProgressTests(unittest.TestCase):
                 default_branch="main",
             )
         )
+        # Cross-caller deployment workflow (888) accepts same-repo PR artifact from designated PR caller (777)
+        self.assertTrue(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "workflow_id": 777, "event": "pull_request", "head_branch": "feat/ipw-500"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=888,
+                default_branch="main",
+                trusted_workflow_ids={777},
+            )
+        )
+        # Fork PR artifact remains rejected even when its workflow_id is in trusted_workflow_ids
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=fork_artifact,
+                producing_run={**fork_run, "workflow_id": 777},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=888,
+                default_branch="main",
+                trusted_workflow_ids={777},
+            )
+        )
         # Reject unrelated workflow on non-default branch
         self.assertFalse(
             is_trusted_artifact_provenance(
@@ -988,19 +1010,36 @@ class WorkItemProgressTests(unittest.TestCase):
             summarize_commit_validations(workflow_runs=runs, check_runs=checks, expected_repo=SYNTHETIC_REPO),
             "passed",
         )
-        # Running capture workflow named 'CI' (no 'work-item progress' in name) is excluded by exact run/workflow ID
+        # Newer queued check without started_at/completed_at must beat older completed check -> pending!
+        checks_with_queued = checks + [{
+            "id": 202, "name": "unit-tests", "app": {"id": 15368},
+            "started_at": None, "completed_at": None,
+            "status": "queued", "conclusion": None,
+        }]
+        self.assertEqual(
+            summarize_commit_validations(workflow_runs=runs, check_runs=checks_with_queued, expected_repo=SYNTHETIC_REPO),
+            "pending",
+        )
+        # Running capture/reconcile workflow named 'CI' (no 'work-item progress' in name) is excluded
         runs_with_self = runs + [{
             "id": 999, "workflow_id": 55, "name": "CI", "event": "workflow_run",
             "run_number": 9, "run_attempt": 1, "created_at": "2026-11-29T10:07:00Z",
             "status": "in_progress", "conclusion": None,
             "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
         }]
-        checks_with_self = checks + [{
-            "id": 998, "name": "CI / record", "app": {"id": 15368},
-            "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1234",
-            "started_at": "2026-11-29T10:07:00Z", "completed_at": None,
-            "status": "in_progress", "conclusion": None,
-        }]
+        checks_with_self = checks + [
+            {
+                "id": 998, "name": "CI / record", "app": {"id": 15368},
+                "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1234",
+                "started_at": "2026-11-29T10:07:00Z", "completed_at": None,
+                "status": "in_progress", "conclusion": None,
+            },
+            {
+                "id": 997, "name": "reconcile-ledger", "app": {"id": 15368},
+                "started_at": None, "completed_at": None,
+                "status": "queued", "conclusion": None,
+            },
+        ]
         self.assertEqual(
             summarize_commit_validations(
                 workflow_runs=runs_with_self,

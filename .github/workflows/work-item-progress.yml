@@ -78,6 +78,11 @@ on:
         required: false
         type: string
         default: main
+      trusted_caller_workflows:
+        description: Comma-separated repo workflow paths authorized to share progress history across callers
+        required: false
+        type: string
+        default: ".github/workflows/work-item-progress.yml"
 
 permissions:
   contents: read
@@ -107,6 +112,7 @@ jobs:
           GH_REPOSITORY: ${{ github.repository }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUSTED_CALLER_WORKFLOWS: ${{ inputs.trusted_caller_workflows }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/work-item-progress
@@ -136,6 +142,40 @@ jobs:
                       )
               sys.exit(0)
 
+          def resolve_trusted_workflow_ids() -> set[int]:
+              paths = {
+                  p.strip().lstrip("/")
+                  for p in os.environ.get("TRUSTED_CALLER_WORKFLOWS", "").split(",")
+                  if p.strip()
+              }
+              if not paths:
+                  return set()
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_restore(f"failed to list repository workflows to authenticate trusted callers (rc={res.returncode})")
+              try:
+                  pages = json.loads(res.stdout)
+              except json.JSONDecodeError as exc:
+                  defer_restore(f"invalid JSON listing repository workflows: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_restore("unexpected repository workflows payload shape")
+              found: set[int] = set()
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("workflows", []), list):
+                      defer_restore("malformed repository workflows page")
+                  for wf in page.get("workflows", []):
+                      if not isinstance(wf, dict):
+                          continue
+                      wpath = str(wf.get("path", "")).lstrip("/")
+                      wid = wf.get("id")
+                      if wpath in paths and isinstance(wid, int) and wid > 0:
+                          found.add(wid)
+              return found
+
           def fetch_run(rid: int) -> dict:
               res = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{rid}"], capture_output=True, text=True)
               if res.returncode != 0 or not res.stdout.strip():
@@ -163,6 +203,7 @@ jobs:
                   raise RuntimeError(f"gh api zip {aid} rc={dl.returncode}")
               return dl.stdout
 
+          trusted_workflow_ids = resolve_trusted_workflow_ids()
           try:
               stats = reconcile_retained_artifacts(
                   ledger=ledger,
@@ -172,6 +213,7 @@ jobs:
                   fetch_run_fn=fetch_run,
                   list_artifacts_fn=list_artifacts,
                   download_zip_fn=download_zip,
+                  trusted_workflow_ids=trusted_workflow_ids,
               )
           except RestoreDeferredError as exc:
               defer_restore(str(exc))
@@ -816,6 +858,7 @@ jobs:
           GH_REPOSITORY: ${{ github.repository }}
           GH_RUN_ID: ${{ github.run_id }}
           GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUSTED_CALLER_WORKFLOWS: ${{ inputs.trusted_caller_workflows }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/reconciled-ledger
@@ -857,6 +900,40 @@ jobs:
               defer_reconcile("malformed current run event.json")
           ledger.merge_events([current_event])
 
+          def resolve_trusted_workflow_ids() -> set[int]:
+              paths = {
+                  p.strip().lstrip("/")
+                  for p in os.environ.get("TRUSTED_CALLER_WORKFLOWS", "").split(",")
+                  if p.strip()
+              }
+              if not paths:
+                  return set()
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_reconcile(f"failed to list repository workflows to authenticate trusted callers (rc={res.returncode})")
+              try:
+                  pages = json.loads(res.stdout)
+              except json.JSONDecodeError as exc:
+                  defer_reconcile(f"invalid JSON listing repository workflows: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_reconcile("unexpected repository workflows payload shape")
+              found: set[int] = set()
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("workflows", []), list):
+                      defer_reconcile("malformed repository workflows page")
+                  for wf in page.get("workflows", []):
+                      if not isinstance(wf, dict):
+                          continue
+                      wpath = str(wf.get("path", "")).lstrip("/")
+                      wid = wf.get("id")
+                      if wpath in paths and isinstance(wid, int) and wid > 0:
+                          found.add(wid)
+              return found
+
           def fetch_run(rid: int) -> dict:
               res = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{rid}"], capture_output=True, text=True)
               if res.returncode != 0 or not res.stdout.strip():
@@ -884,6 +961,7 @@ jobs:
                   raise RuntimeError(f"gh api zip {aid} rc={dl.returncode}")
               return dl.stdout
 
+          trusted_workflow_ids = resolve_trusted_workflow_ids()
           try:
               stats = reconcile_retained_artifacts(
                   ledger=ledger,
@@ -894,6 +972,7 @@ jobs:
                   list_artifacts_fn=list_artifacts,
                   download_zip_fn=download_zip,
                   skip_run_id=run_id,
+                  trusted_workflow_ids=trusted_workflow_ids,
               )
           except RestoreDeferredError as exc:
               defer_reconcile(str(exc))

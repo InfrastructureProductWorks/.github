@@ -350,6 +350,7 @@ def is_trusted_artifact_provenance(
     expected_repo: str,
     expected_workflow_id: int | None,
     default_branch: str | None = None,
+    trusted_workflow_ids: set[int] | frozenset[int] | None = None,
 ) -> bool:
     """Authenticate that a retained ledger artifact was produced by a trusted workflow run in expected_repo."""
     if not isinstance(expected_workflow_id, int) or expected_workflow_id <= 0:
@@ -388,13 +389,16 @@ def is_trusted_artifact_provenance(
     head_full = head_repo_obj.get("full_name") or ""
     if head_full.lower() != expected_repo.lower():
         return False
-    same_workflow = producing_run.get("workflow_id") == expected_workflow_id
+    allowed_workflow_ids = {expected_workflow_id}
+    if trusted_workflow_ids:
+        allowed_workflow_ids.update(wid for wid in trusted_workflow_ids if isinstance(wid, int) and wid > 0)
+    same_or_trusted_workflow = producing_run.get("workflow_id") in allowed_workflow_ids
     trusted_default_caller = (
         bool(default_branch)
         and producing_run.get("head_branch") == default_branch
         and ev in TRUSTED_DEFAULT_BRANCH_CALLER_EVENTS
     )
-    return same_workflow or trusted_default_caller
+    return same_or_trusted_workflow or trusted_default_caller
 
 
 def reconcile_retained_artifacts(
@@ -407,6 +411,7 @@ def reconcile_retained_artifacts(
     list_artifacts_fn: Callable[[str], list[dict[str, Any]]],
     download_zip_fn: Callable[[int], bytes],
     skip_run_id: int | None = None,
+    trusted_workflow_ids: set[int] | frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Losslessly reconcile all authenticated retained ledgers and uncovered per-run snapshots.
 
@@ -490,6 +495,7 @@ def reconcile_retained_artifacts(
             expected_repo=expected_repo,
             expected_workflow_id=current_workflow_id,
             default_branch=resolved_default_branch,
+            trusted_workflow_ids=trusted_workflow_ids,
         ):
             rejected_untrusted += 1
             return False
@@ -617,7 +623,7 @@ def summarize_commit_validations(
         if prev is None or rank >= prev[0]:
             latest_runs[wf_key] = (rank, wr)
 
-    latest_checks: dict[tuple[Any, str], tuple[tuple[str, int], dict[str, Any]]] = {}
+    latest_checks: dict[tuple[Any, str], tuple[tuple[int, int, str], dict[str, Any]]] = {}
     run_url_marker = f"/actions/runs/{exclude_run_id}" if exclude_run_id is not None else None
     for cr in check_runs:
         if not isinstance(cr, dict):
@@ -626,13 +632,16 @@ def summarize_commit_validations(
         if run_url_marker and run_url_marker in details_url:
             continue
         cname = (cr.get("name") or "").lower()
-        if "capture-progress" in cname or "work-item progress" in cname:
+        if "capture-progress" in cname or "reconcile-ledger" in cname or "work-item progress" in cname:
             continue
         app_id = (cr.get("app") or {}).get("id")
         ck_key = (app_id, cname)
+        ts = str(cr.get("started_at") or cr.get("completed_at") or "")
+        cstatus = (cr.get("status") or "").lower()
         rank = (
-            str(cr.get("started_at") or cr.get("completed_at") or ""),
             int(cr.get("id") or 0),
+            1 if (not ts and cstatus != "completed") else 0,
+            ts,
         )
         prev = latest_checks.get(ck_key)
         if prev is None or rank >= prev[0]:
