@@ -1722,6 +1722,109 @@ class WorkItemProgressTests(unittest.TestCase):
         # All 5 immutable historical events remain retained in the audit log
         self.assertEqual(len(ledger.state["events"]), 5)
 
+    def test_divergent_branch_merges_and_merged_pr_relink_edits(self) -> None:
+        # 1. Two linked PRs merged into divergent branches A and B in same repo:
+        #    verifying only B (coveredCommits=[B]) must NOT mark ready until A is also covered!
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_body="Work-Item: IPW-418")
+        pr_a = {
+            "number": 201, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/201",
+            "title": "IPW-418 rel-1", "headBranch": "feat/a", "baseBranch": "release/v1",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        pr_b = {
+            "number": 202, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/202",
+            "title": "IPW-418 rel-2", "headBranch": "feat/b", "baseBranch": "release/v2",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_a,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:02:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_b,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "rel-v2-staging", "deploymentId": "dep-b", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_2]},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "rel-v2-staging", "deploymentId": "dep-b", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_2]},
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-418"]["allLinkedPRsMerged"])
+        self.assertFalse(ledger.state["workItems"]["IPW-418"]["readyForAcceptanceReview"])
+
+        # Once rel-v1-staging also deploys and verifies commit A, both merged commits are covered -> ready!
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:07:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "rel-v1-staging", "deploymentId": "dep-a", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:08:00Z", sequence=6,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "rel-v1-staging", "deploymentId": "dep-a", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-418"]["readyForAcceptanceReview"])
+
+        # 2. Editing an already-merged PR's work item AA-1 -> BB-1 -> AA-1 with distinct edit timestamps
+        #    keeps all 3 events, re-attaches PR to AA-1, and preserves original merge watermark for post-merge verification!
+        l2 = ProgressLedger()
+        aa = extract_work_item_linkage(pr_body="Work-Item: AA-9")
+        bb = extract_work_item_linkage(pr_body="Work-Item: BB-9")
+        pr_m = {
+            "number": 301, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/301",
+            "title": "Merged PR", "headBranch": "feat/m", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        l2.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_m,
+        ))
+        l2.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-m", "url": None},
+        ))
+        l2.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-m", "url": None},
+        ))
+        # Edit merged PR from AA-9 -> BB-9 (at t=10:10), then back BB-9 -> AA-9 (at t=10:12)
+        l2.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:10:00Z", sequence=100,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True, pr=pr_m,
+        ))
+        l2.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:12:00Z", sequence=101,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_m,
+        ))
+        self.assertEqual(len(l2.state["events"]), 5)
+        self.assertIn(f"{SYNTHETIC_REPO}#301", l2.state["workItems"]["AA-9"]["pullRequests"])
+        self.assertNotIn(f"{SYNTHETIC_REPO}#301", l2.state["workItems"]["BB-9"]["pullRequests"])
+        # Original merge watermark (10:00:00Z) was preserved so 10:06:00Z verification still satisfies readiness!
+        self.assertEqual(
+            l2.state["workItems"]["AA-9"]["pullRequests"][f"{SYNTHETIC_REPO}#301"]["watermarks"]["code"]["eventTime"],
+            "2026-11-29T10:00:00Z",
+        )
+        self.assertTrue(l2.state["workItems"]["AA-9"]["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()

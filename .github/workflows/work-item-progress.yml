@@ -368,12 +368,14 @@ jobs:
                           source_event_time = rev.get("submitted_at") or pr_data.get("updated_at") or ""
                           if seq == 0 and isinstance(rev.get("id"), int):
                               seq = rev["id"]
-                  elif merged and pr_data.get("merged_at"):
+                  elif merged and payload.get("action") == "closed" and pr_data.get("merged_at"):
                       source_event_time = pr_data["merged_at"]
                   elif pr_data.get("closed_at") and payload.get("action") == "closed":
                       source_event_time = pr_data["closed_at"]
                   else:
                       source_event_time = pr_data.get("updated_at") or pr_data.get("created_at") or ""
+                      if payload.get("action") == "edited" and seq == 0:
+                          seq = int(os.environ.get("GH_RUN_ID", "0") or "0")
               if not event_type:
                   action = payload.get("action", "")
                   if ev_name == "pull_request_review":
