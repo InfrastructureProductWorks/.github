@@ -652,12 +652,16 @@
             "sourceRevision": "1111111111111111111111111111111111111111"
           },
           "commitSha": "1111111111111111111111111111111111111111",
+          "deploymentId": "dep-synth-103",
           "environment": "test-staging",
           "facts": {
             "deployment": "rolled_back",
             "verification": "passed"
           },
           "repository": "example-org/example-service",
+          "verifiedArtifactDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "verifiedCommitSha": "1111111111111111111111111111111111111111",
+          "verifiedDeploymentId": "dep-synth-103",
           "watermarks": {
             "deployment": {
               "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
@@ -695,6 +699,7 @@
           "number": 42,
           "repository": "example-org/example-service",
           "url": "https://github.com/example-org/example-service/pull/42",
+          "validatedCommitSha": "2222222222222222222222222222222222222222",
           "watermarks": {
             "code": {
               "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",

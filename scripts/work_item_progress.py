@@ -115,6 +115,23 @@ def _sanitize_text(value: Any, *, max_chars: int = MAX_TEXT_CHARS) -> str:
     return cleaned[:max_chars].strip()
 
 
+def normalize_utc_timestamp(timestamp: str) -> str:
+    """Normalize RFC3339 timestamp (Z or numeric offset) to canonical UTC Z format."""
+    if not isinstance(timestamp, str) or not timestamp.strip():
+        raise ProgressError(f"eventTime must be a non-empty RFC3339 timestamp: {timestamp!r}")
+    raw = timestamp.strip()
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ProgressError(f"invalid RFC3339 eventTime: {timestamp!r}") from exc
+    if dt.tzinfo is None:
+        raise ProgressError(f"eventTime must include timezone offset or Z: {timestamp!r}")
+    utc_dt = dt.astimezone(timezone.utc)
+    if utc_dt.microsecond:
+        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0") + "Z"
+    return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _parse_utc_ns(timestamp: str) -> int:
     if not isinstance(timestamp, str) or RFC3339_UTC_RE.fullmatch(timestamp) is None:
         raise ProgressError(f"eventTime must be RFC3339 UTC ending with Z: {timestamp!r}")
@@ -543,8 +560,18 @@ class ProgressLedger:
         with jsonl_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
 
+    def work_items_for_commit(self, repository: str, commit_sha: str) -> list[str]:
+        """Return previously linked work items associated with a repository commit SHA."""
+        found: list[str] = []
+        for ev in self.state["events"]:
+            if ev.get("repository") == repository and ev.get("commitSha") == commit_sha:
+                for wi in ev.get("workItems", []):
+                    if wi not in found:
+                        found.append(wi)
+        return found
+
     def ingest(self, event: dict[str, Any]) -> dict[str, Any]:
-        """Ingest one progress event with idempotency and monotonic out-of-order protection."""
+        """Ingest one progress event with idempotency, monotonic ordering, and revision-bound verification."""
         event_id = event["eventId"]
         event_ns = _parse_utc_ns(event["eventTime"])
         seq = int(event["sequence"])
@@ -593,7 +620,7 @@ class ProgressLedger:
                 if link not in record["evidenceLinks"]:
                     record["evidenceLinks"].append(link)
 
-            # Update PR-scoped facts (code, review, validation)
+            # Update PR-scoped facts (code, review, validation) with commit-bound validation
             if event.get("pr") is not None:
                 pr_key = f"{event['repository']}#{event['pr']['number']}"
                 pr_slot = record["pullRequests"].setdefault(
@@ -604,6 +631,7 @@ class ProgressLedger:
                         "url": event["pr"]["url"],
                         "headBranch": event["pr"]["headBranch"],
                         "commitSha": event["commitSha"],
+                        "validatedCommitSha": None,
                         "facts": {
                             "code": None,
                             "review": None,
@@ -620,8 +648,14 @@ class ProgressLedger:
                     if wm is not None and (event_ns, seq) < (wm["ns"], wm["seq"]):
                         stale_domains.append(f"{wi}:{pr_key}:{domain}")
                         continue
+                    prev_commit = pr_slot["commitSha"]
                     pr_slot["facts"][domain] = val
                     pr_slot["commitSha"] = event["commitSha"]
+                    if domain == "validation":
+                        pr_slot["validatedCommitSha"] = event["commitSha"]
+                    elif prev_commit != event["commitSha"] and pr_slot.get("validatedCommitSha") != event["commitSha"]:
+                        pr_slot["facts"]["validation"] = "pending"
+                        pr_slot["validatedCommitSha"] = None
                     pr_slot["watermarks"][domain] = {
                         "ns": event_ns,
                         "seq": seq,
@@ -630,16 +664,23 @@ class ProgressLedger:
                     }
                     applied_domains.append(f"{wi}:{pr_key}:{domain}={val}")
 
-            # Update environment-scoped facts (deployment, verification)
+            # Update environment-scoped facts (deployment, verification) bound to exact deployed candidate
             if event.get("environment") is not None:
                 env_key = f"{event['repository']}:{event['environment']['name']}"
+                ev_art = event.get("artifact")
+                ev_art_digest = ev_art["digest"] if isinstance(ev_art, dict) else None
+                ev_dep_id = event["environment"].get("deploymentId")
                 env_slot = record["environments"].setdefault(
                     env_key,
                     {
                         "repository": event["repository"],
                         "environment": event["environment"]["name"],
                         "commitSha": event["commitSha"],
-                        "artifact": event.get("artifact"),
+                        "deploymentId": ev_dep_id,
+                        "artifact": deepcopy(ev_art) if ev_art is not None else None,
+                        "verifiedCommitSha": None,
+                        "verifiedArtifactDigest": None,
+                        "verifiedDeploymentId": None,
                         "facts": {
                             "deployment": None,
                             "verification": None,
@@ -647,25 +688,87 @@ class ProgressLedger:
                         "watermarks": {},
                     },
                 )
-                for domain in ("deployment", "verification"):
-                    val = event["facts"].get(domain)
-                    if val is None:
-                        continue
-                    wm = env_slot["watermarks"].get(domain)
+                dep_val = event["facts"].get("deployment")
+                ver_val = event["facts"].get("verification")
+                if dep_val is not None:
+                    wm = env_slot["watermarks"].get("deployment")
                     if wm is not None and (event_ns, seq) < (wm["ns"], wm["seq"]):
-                        stale_domains.append(f"{wi}:{env_key}:{domain}")
-                        continue
-                    env_slot["facts"][domain] = val
-                    env_slot["commitSha"] = event["commitSha"]
-                    if event.get("artifact") is not None:
-                        env_slot["artifact"] = deepcopy(event["artifact"])
-                    env_slot["watermarks"][domain] = {
-                        "ns": event_ns,
-                        "seq": seq,
-                        "eventTime": event["eventTime"],
-                        "eventId": event_id,
-                    }
-                    applied_domains.append(f"{wi}:{env_key}:{domain}={val}")
+                        stale_domains.append(f"{wi}:{env_key}:deployment")
+                    else:
+                        prev_commit = env_slot["commitSha"]
+                        prev_art_digest = (
+                            env_slot["artifact"]["digest"]
+                            if isinstance(env_slot.get("artifact"), dict)
+                            else None
+                        )
+                        candidate_changed = (
+                            prev_commit != event["commitSha"]
+                            or (ev_art_digest is not None and prev_art_digest != ev_art_digest)
+                        )
+                        env_slot["facts"]["deployment"] = dep_val
+                        env_slot["commitSha"] = event["commitSha"]
+                        if ev_dep_id is not None:
+                            env_slot["deploymentId"] = ev_dep_id
+                        if ev_art is not None:
+                            env_slot["artifact"] = deepcopy(ev_art)
+                        elif candidate_changed:
+                            env_slot["artifact"] = None
+                        env_slot["watermarks"]["deployment"] = {
+                            "ns": event_ns,
+                            "seq": seq,
+                            "eventTime": event["eventTime"],
+                            "eventId": event_id,
+                        }
+                        applied_domains.append(f"{wi}:{env_key}:deployment={dep_val}")
+                        # Invalidate stale verification when a new/in-progress/failed deployment supersedes it
+                        if dep_val in ("in_progress", "failed") or (
+                            dep_val == "succeeded" and (
+                                candidate_changed
+                                or env_slot.get("verifiedCommitSha") != event["commitSha"]
+                                or (ev_art_digest is not None and env_slot.get("verifiedArtifactDigest") != ev_art_digest)
+                            )
+                        ):
+                            env_slot["facts"]["verification"] = "none"
+                            env_slot["verifiedCommitSha"] = None
+                            env_slot["verifiedArtifactDigest"] = None
+                            env_slot["verifiedDeploymentId"] = None
+
+                if ver_val is not None:
+                    wm = env_slot["watermarks"].get("verification")
+                    if wm is not None and (event_ns, seq) < (wm["ns"], wm["seq"]):
+                        stale_domains.append(f"{wi}:{env_key}:verification")
+                    else:
+                        # Only apply verification to the currently deployed revision (unless no deployment recorded yet)
+                        current_art_digest = (
+                            env_slot["artifact"]["digest"]
+                            if isinstance(env_slot.get("artifact"), dict)
+                            else None
+                        )
+                        matches_current = (
+                            env_slot["facts"]["deployment"] is None
+                            or (
+                                env_slot["commitSha"] == event["commitSha"]
+                                and (
+                                    ev_art_digest is None
+                                    or current_art_digest is None
+                                    or ev_art_digest == current_art_digest
+                                )
+                            )
+                        )
+                        if not matches_current:
+                            stale_domains.append(f"{wi}:{env_key}:verification-revision-mismatch")
+                        else:
+                            env_slot["facts"]["verification"] = ver_val
+                            env_slot["verifiedCommitSha"] = event["commitSha"]
+                            env_slot["verifiedArtifactDigest"] = ev_art_digest or current_art_digest
+                            env_slot["verifiedDeploymentId"] = ev_dep_id or env_slot.get("deploymentId")
+                            env_slot["watermarks"]["verification"] = {
+                                "ns": event_ns,
+                                "seq": seq,
+                                "eventTime": event["eventTime"],
+                                "eventId": event_id,
+                            }
+                            applied_domains.append(f"{wi}:{env_key}:verification={ver_val}")
 
             # Update work-item acceptance fact (explicit policy acceptance only)
             acc_val = event["facts"].get("acceptance")
@@ -688,16 +791,35 @@ class ProgressLedger:
             envs = list(record["environments"].values())
             all_merged = bool(prs) and all(p["facts"]["code"] == "merged" for p in prs)
             any_validation_failed = any(p["facts"]["validation"] == "failed" for p in prs)
-            any_env_verified = any(e["facts"]["verification"] == "passed" for e in envs)
-            any_env_failed = any(
-                e["facts"]["deployment"] == "failed" or e["facts"]["verification"] == "failed"
+
+            def _env_verified_for_current(env_rec: dict[str, Any]) -> bool:
+                dep_state = env_rec["facts"]["deployment"]
+                if dep_state not in (None, "succeeded", "rolled_back"):
+                    return False
+                if env_rec["facts"]["verification"] != "passed":
+                    return False
+                if env_rec.get("verifiedCommitSha") != env_rec["commitSha"]:
+                    return False
+                art = env_rec.get("artifact")
+                if isinstance(art, dict) and env_rec.get("verifiedArtifactDigest") != art["digest"]:
+                    return False
+                return True
+
+            any_env_verified = any(_env_verified_for_current(e) for e in envs)
+            any_env_unhealthy_or_pending = any(
+                e["facts"]["deployment"] in ("in_progress", "failed")
+                or e["facts"]["verification"] == "failed"
+                or (e["facts"]["deployment"] == "succeeded" and not _env_verified_for_current(e))
                 for e in envs
             )
             record["allLinkedPRsMerged"] = all_merged
             record["readyForAcceptanceReview"] = (
-                all_merged and not any_validation_failed and any_env_verified and not any_env_failed
+                all_merged
+                and not any_validation_failed
+                and any_env_verified
+                and not any_env_unhealthy_or_pending
             )
-            # Only explicit acceptance after all linked PRs are merged & verified can mark complete
+            # Only explicit acceptance after all linked PRs are merged & current deployments verified can mark complete
             record["workItemDone"] = (
                 record["readyForAcceptanceReview"] and record["acceptance"]["status"] == "accepted"
             )

@@ -27,6 +27,7 @@ from work_item_progress import (  # noqa: E402
     build_progress_event,
     carry_linkage_from_pr_or_commit,
     extract_work_item_linkage,
+    normalize_utc_timestamp,
 )
 
 
@@ -517,6 +518,88 @@ class WorkItemProgressTests(unittest.TestCase):
                 self.assertFalse(ev["authority"]["jiraWriteExecuted"])
                 self.assertFalse(ev["authority"]["autoCompleteWorkItem"])
                 self.assertFalse(ev["authority"]["productionAuthorized"])
+
+
+    def test_new_deployment_invalidates_prior_verification_and_acceptance_done(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-405 candidate supersession")
+        pr_meta = {
+            "number": 55,
+            "url": f"https://github.com/{SYNTHETIC_REPO}/pull/55",
+            "title": "IPW-405 candidate supersession",
+            "headBranch": "feat/ipw-405",
+            "baseBranch": "main",
+            "mergeStrategy": "merge",
+            "state": "merged",
+        }
+        # Merge, deploy A, verify A, record explicit acceptance -> workItemDone=True
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+                artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+                artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+            ),
+            build_progress_event(
+                event_type="acceptance_recorded", event_time="2026-11-29T10:07:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                acceptance_outcome="accepted",
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["IPW-405"]["workItemDone"])
+        self.assertEqual(ledger.work_items_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_1), ["IPW-405"])
+
+        # Starting deployment of revision B MUST invalidate verification from A and clear workItemDone!
+        ledger.ingest(
+            build_progress_event(
+                event_type="deployment_started", event_time="2026-11-29T10:10:00Z", sequence=5,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None},
+                artifact={"name": "svc", "digest": SYNTHETIC_NEW_DIGEST, "priorDigest": SYNTHETIC_PRIOR_DIGEST, "sourceRevision": SYNTHETIC_COMMIT_2},
+            )
+        )
+        wi = ledger.state["workItems"]["IPW-405"]
+        env_b = wi["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env_b["facts"]["deployment"], "in_progress")
+        self.assertEqual(env_b["facts"]["verification"], "none")
+        self.assertIsNone(env_b["verifiedCommitSha"])
+        self.assertFalse(wi["readyForAcceptanceReview"])
+        self.assertFalse(wi["workItemDone"])
+
+        # Late verification for revision A must NOT mark revision B verified!
+        r_mismatch = ledger.ingest(
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:11:00Z", sequence=6,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+                artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+            )
+        )
+        self.assertEqual(r_mismatch["status"], "stale_ignored_for_state")
+        self.assertFalse(ledger.state["workItems"]["IPW-405"]["workItemDone"])
+
+    def test_normalize_utc_timestamp_preserves_source_instants(self) -> None:
+        self.assertEqual(normalize_utc_timestamp("2026-11-29T02:30:00-08:00"), "2026-11-29T10:30:00Z")
+        self.assertEqual(normalize_utc_timestamp("2026-11-29T10:30:00.123000Z"), "2026-11-29T10:30:00.123Z")
+        with self.assertRaises(ProgressError):
+            normalize_utc_timestamp("2026-11-29T10:30:00")
 
 
 if __name__ == "__main__":

@@ -3,6 +3,10 @@ name: Work-item progress capture (reusable)
 # Trusted progress-record generator and dry-run Jira preview adapter.
 # - Never checks out untrusted PR head code.
 # - Rejects forked/untrusted PR heads from privileged publication.
+# - Restores the latest accumulated ledger artifact before ingesting each event.
+# - Derives deterministic source event timestamps (never wall-clock rerun times).
+# - Resolves deployment/verification work-item linkage automatically from the
+#   accumulated ledger and the commit's associated PR/commit metadata.
 # - External Jira delivery is intentionally disabled (no Jira credentials required).
 on:
   workflow_call:
@@ -12,6 +16,16 @@ on:
         required: false
         type: string
         default: ""
+      event_time:
+        description: Explicit RFC3339 source event timestamp (auto-derived from GitHub payload when omitted)
+        required: false
+        type: string
+        default: ""
+      sequence:
+        description: Deterministic monotonic tie-breaker sequence for same-second source events
+        required: false
+        type: number
+        default: 0
       environment_name:
         description: Target environment name (for deployment, verification, rollback, acceptance)
         required: false
@@ -65,6 +79,8 @@ on:
 
 permissions:
   contents: read
+  actions: read
+  pull-requests: read
 
 jobs:
   capture-progress:
@@ -79,15 +95,62 @@ jobs:
           path: .ipw-progress-helper
           persist-credentials: false
 
+      - name: Restore latest accumulated work-item progress ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/work-item-progress
+          python3 - <<'PY'
+          import io, json, os, subprocess, zipfile
+          from pathlib import Path
+
+          repo = os.environ["GH_REPOSITORY"]
+          out_dir = Path("artifacts/work-item-progress")
+          res = subprocess.run(
+              ["gh", "api", f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=10"],
+              capture_output=True, text=True,
+          )
+          if res.returncode != 0:
+              print("No prior accumulated ledger accessible (starting fresh).")
+              raise SystemExit(0)
+          artifacts = [
+              a for a in json.loads(res.stdout).get("artifacts", [])
+              if not a.get("expired", False)
+          ]
+          if not artifacts:
+              print("No non-expired prior ledger artifact found (starting fresh).")
+              raise SystemExit(0)
+          artifacts.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+          latest = artifacts[0]
+          dl = subprocess.run(
+              ["gh", "api", f"repos/{repo}/actions/artifacts/{latest['id']}/zip"],
+              capture_output=True,
+          )
+          if dl.returncode != 0 or not dl.stdout:
+              print("Prior ledger download unavailable (starting fresh).")
+              raise SystemExit(0)
+          with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
+              for member in ("ledger.json", "events.jsonl"):
+                  if member in zf.namelist():
+                      (out_dir / member).write_bytes(zf.read(member))
+          print(f"Restored prior accumulated ledger artifact id={latest['id']} created_at={latest.get('created_at')}")
+          PY
+
       - name: Generate versioned progress event and dry-run Jira preview
         id: emit
         env:
+          GH_TOKEN: ${{ github.token }}
           GH_EVENT_NAME: ${{ github.event_name }}
           GH_REPOSITORY: ${{ github.repository }}
           GH_SHA: ${{ github.sha }}
+          GH_RUN_ID: ${{ github.run_id }}
           GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           GH_EVENT_PATH: ${{ github.event_path }}
           INPUT_EVENT_TYPE: ${{ inputs.event_type }}
+          INPUT_EVENT_TIME: ${{ inputs.event_time }}
+          INPUT_SEQUENCE: ${{ inputs.sequence }}
           INPUT_ENVIRONMENT_NAME: ${{ inputs.environment_name }}
           INPUT_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
           INPUT_ENVIRONMENT_URL: ${{ inputs.environment_url }}
@@ -99,9 +162,8 @@ jobs:
           INPUT_SYNTHETIC: ${{ inputs.synthetic }}
         run: |
           set -euo pipefail
-          mkdir -p artifacts/work-item-progress
           python3 - <<'PY'
-          import json, os, sys
+          import json, os, subprocess, sys
           from datetime import datetime, timezone
           from pathlib import Path
           sys.path.insert(0, ".ipw-progress-helper/scripts")
@@ -110,7 +172,9 @@ jobs:
               UnauthorizedPublishError,
               assert_trusted_publish_context,
               build_progress_event,
+              carry_linkage_from_pr_or_commit,
               extract_work_item_linkage,
+              normalize_utc_timestamp,
           )
           from jira_progress_adapter import DryRunProgressAdapter
 
@@ -138,8 +202,13 @@ jobs:
                   )
                   sys.exit(0)
 
-          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          out_dir = Path("artifacts/work-item-progress")
+          ledger_path = out_dir / "ledger.json"
+          ledger = ProgressLedger.load(ledger_path)
+
           event_type = os.environ.get("INPUT_EVENT_TYPE", "").strip()
+          source_event_time = os.environ.get("INPUT_EVENT_TIME", "").strip()
+          seq = int(float(os.environ.get("INPUT_SEQUENCE", "0") or "0"))
           pr_obj = None
           env_obj = None
           art_obj = None
@@ -148,7 +217,7 @@ jobs:
           pr_title = ""
           pr_body = ""
           head_branch = ""
-          commit_msgs = []
+          commit_msgs: list[str] = []
           commit_sha = sha
 
           if pr_data:
@@ -171,6 +240,18 @@ jobs:
                   "mergeStrategy": "merge" if merged else None,
                   "state": pr_state,
               }
+              if not source_event_time:
+                  if ev_name == "pull_request_review":
+                      rev = payload.get("review") or {}
+                      source_event_time = rev.get("submitted_at") or pr_data.get("updated_at") or ""
+                      if seq == 0 and isinstance(rev.get("id"), int):
+                          seq = rev["id"]
+                  elif merged and pr_data.get("merged_at"):
+                      source_event_time = pr_data["merged_at"]
+                  elif pr_data.get("closed_at") and payload.get("action") == "closed":
+                      source_event_time = pr_data["closed_at"]
+                  else:
+                      source_event_time = pr_data.get("updated_at") or pr_data.get("created_at") or ""
               if not event_type:
                   action = payload.get("action", "")
                   if ev_name == "pull_request_review":
@@ -201,6 +282,10 @@ jobs:
                   "deploymentId": str(dep.get("id", "")),
                   "url": dst.get("environment_url") or None,
               }
+              if not source_event_time:
+                  source_event_time = dst.get("created_at") or dst.get("updated_at") or dep.get("created_at") or ""
+              if seq == 0 and isinstance(dst.get("id"), int):
+                  seq = dst["id"]
               if dst.get("log_url"):
                   evidence_links.append(dst["log_url"])
               if not event_type:
@@ -217,6 +302,8 @@ jobs:
                   commit_msgs.append(head_commit["message"])
               if head_commit.get("url"):
                   evidence_links.append(head_commit["url"])
+              if not source_event_time:
+                  source_event_time = head_commit.get("timestamp") or ""
               if not event_type:
                   event_type = "pr_merged"
               summary = summary or f"Main branch updated at {commit_sha[:10]}"
@@ -238,9 +325,53 @@ jobs:
                   "sourceRevision": commit_sha,
               }
 
+          # Normalize deterministic source timestamp; fall back to commit committer date before wall clock
+          if not source_event_time:
+              c_res = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit_sha}"], capture_output=True, text=True)
+              if c_res.returncode == 0:
+                  c_json = json.loads(c_res.stdout)
+                  source_event_time = (c_json.get("commit") or {}).get("committer", {}).get("date") or ""
+                  c_msg = (c_json.get("commit") or {}).get("message") or ""
+                  if c_msg and c_msg not in commit_msgs:
+                      commit_msgs.append(c_msg)
+          if source_event_time:
+              event_time_utc = normalize_utc_timestamp(source_event_time)
+          else:
+              event_time_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          # Resolve linkage: explicit input -> PR payload -> restored ledger -> associated PR/commit API
           explicit_items = [
               k.strip() for k in os.environ.get("INPUT_WORK_ITEMS", "").split(",") if k.strip()
           ] or None
+
+          if not explicit_items and not pr_data:
+              ledger_items = ledger.work_items_for_commit(repo, commit_sha)
+              if ledger_items:
+                  explicit_items = ledger_items
+              else:
+                  p_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=5"],
+                      capture_output=True, text=True,
+                  )
+                  if p_res.returncode == 0:
+                      assoc_prs = json.loads(p_res.stdout)
+                      if isinstance(assoc_prs, list) and assoc_prs:
+                          assoc = assoc_prs[0]
+                          pr_title = assoc.get("title") or pr_title
+                          pr_body = assoc.get("body") or pr_body
+                          head_branch = (assoc.get("head") or {}).get("ref") or head_branch
+                          if assoc.get("html_url") and assoc["html_url"] not in evidence_links:
+                              evidence_links.append(assoc["html_url"])
+                  if not commit_msgs:
+                      c_res = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/commits/{commit_sha}"],
+                          capture_output=True, text=True,
+                      )
+                      if c_res.returncode == 0:
+                          c_msg = (json.loads(c_res.stdout).get("commit") or {}).get("message") or ""
+                          if c_msg:
+                              commit_msgs.append(c_msg)
+
           linked = extract_work_item_linkage(
               pr_body=pr_body,
               pr_title=pr_title,
@@ -249,10 +380,13 @@ jobs:
               explicit_work_items=explicit_items,
               allow_unlinked=True,
           )
+          if not linked["workItems"] and commit_msgs:
+              linked = carry_linkage_from_pr_or_commit(merge_commit_message="\n".join(commit_msgs))
+
           event = build_progress_event(
               event_type=event_type,
-              event_time=now_utc,
-              sequence=0,
+              event_time=event_time_utc,
+              sequence=seq,
               repository=repo,
               commit_sha=commit_sha,
               work_items=linked["workItems"],
@@ -264,25 +398,41 @@ jobs:
               evidence_links=evidence_links,
               summary=summary,
           )
-          ledger = ProgressLedger()
           receipt = ledger.ingest(event)
           adapter = DryRunProgressAdapter()
           delivery = ledger.deliver_pending(adapter)
 
-          out_dir = Path("artifacts/work-item-progress")
           (out_dir / "event.json").write_text(json.dumps(event, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-          ledger.save(out_dir / "ledger.json")
-          ledger.append_jsonl(out_dir / "events.jsonl", event)
+          ledger.save(ledger_path)
+          if receipt["status"] != "duplicate_ignored":
+              ledger.append_jsonl(out_dir / "events.jsonl", event)
           preview_md = adapter.render_markdown_preview(event, ledger.state["workItems"])
           (out_dir / "jira-preview.md").write_text(preview_md, encoding="utf-8")
           Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
-          print(json.dumps({"eventId": event["eventId"], "receipt": receipt, "deliveryStatus": delivery[0]["status"]}, indent=2))
+          print(json.dumps({
+              "eventId": event["eventId"],
+              "eventTime": event["eventTime"],
+              "workItems": event["workItems"],
+              "receipt": receipt,
+              "deliveryCount": len(delivery),
+              "totalLedgerEvents": len(ledger.state["events"]),
+          }, indent=2))
           PY
 
-      - name: Retain immutable progress event and dry-run preview artifact
+      - name: Retain per-run immutable progress event and dry-run preview artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: work-item-progress-${{ github.run_id }}-${{ github.run_attempt }}
           path: artifacts/work-item-progress/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Persist accumulated ledger artifact for subsequent runs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: work-item-progress-ledger
+          path: |
+            artifacts/work-item-progress/ledger.json
+            artifacts/work-item-progress/events.jsonl
           if-no-files-found: error
           retention-days: 90
