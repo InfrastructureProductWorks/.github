@@ -19,22 +19,22 @@
       "status": "applied"
     },
     {
-      "applied": [
-        "IPW-9001:example-org/example-service#42:validation=passed"
-      ],
+      "applied": [],
       "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
       "eventTime": "2026-11-29T10:15:00Z",
-      "staleIgnored": [],
-      "status": "applied"
+      "staleIgnored": [
+        "IPW-9001:example-org/example-service#42:validation-commit-mismatch"
+      ],
+      "status": "stale_ignored_for_state"
     },
     {
-      "applied": [
-        "IPW-9001:example-org/example-service#42:review=approved"
-      ],
+      "applied": [],
       "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
       "eventTime": "2026-11-29T10:18:00Z",
-      "staleIgnored": [],
-      "status": "applied"
+      "staleIgnored": [
+        "IPW-9001:example-org/example-service#42:review-commit-mismatch"
+      ],
+      "status": "stale_ignored_for_state"
     },
     {
       "applied": [
@@ -692,14 +692,18 @@
           "commitSha": "2222222222222222222222222222222222222222",
           "facts": {
             "code": "merged",
-            "review": "approved",
-            "validation": "passed"
+            "review": "changes_requested",
+            "validation": "pending"
           },
           "headBranch": "feat/ipw-9001-staging-health",
           "number": 42,
           "repository": "example-org/example-service",
+          "reviewedCommitSha": "1111111111111111111111111111111111111111",
+          "supersededCommits": [
+            "1111111111111111111111111111111111111111"
+          ],
           "url": "https://github.com/example-org/example-service/pull/42",
-          "validatedCommitSha": "2222222222222222222222222222222222222222",
+          "validatedCommitSha": null,
           "watermarks": {
             "code": {
               "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
@@ -708,16 +712,10 @@
               "seq": 5
             },
             "review": {
-              "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
-              "eventTime": "2026-11-29T10:18:00Z",
-              "ns": 1795947480000000000,
-              "seq": 4
-            },
-            "validation": {
-              "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
-              "eventTime": "2026-11-29T10:15:00Z",
-              "ns": 1795947300000000000,
-              "seq": 3
+              "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
+              "eventTime": "2026-11-29T10:05:00Z",
+              "ns": 1795946700000000000,
+              "seq": 2
             }
           }
         }

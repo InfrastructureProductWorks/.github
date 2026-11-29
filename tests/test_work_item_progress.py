@@ -601,6 +601,104 @@ class WorkItemProgressTests(unittest.TestCase):
         with self.assertRaises(ProgressError):
             normalize_utc_timestamp("2026-11-29T10:30:00")
 
+    def test_delayed_deployment_events_preserve_newer_verification(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-406 delayed deploy events")
+        # Arrives out of order: verification (10:02) first, then deployment_started (09:59), then deployment_succeeded (10:00)
+        ev_ver = build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:02:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+            artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+        )
+        ev_start = build_progress_event(
+            event_type="deployment_started", event_time="2026-11-29T09:59:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+            artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+        )
+        ev_ok = build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:00:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+            artifact={"name": "svc", "digest": SYNTHETIC_PRIOR_DIGEST, "priorDigest": None, "sourceRevision": SYNTHETIC_COMMIT_1},
+        )
+        for ev in (ev_ver, ev_start, ev_ok):
+            ledger.ingest(ev)
+        env = ledger.state["workItems"]["IPW-406"]["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env["facts"]["deployment"], "succeeded")
+        self.assertEqual(env["facts"]["verification"], "passed")
+        self.assertEqual(env["verifiedCommitSha"], SYNTHETIC_COMMIT_1)
+
+    def test_delayed_pr_checks_never_rewind_current_commit(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-407 pr revision guard")
+        pr_meta = {
+            "number": 77,
+            "url": f"https://github.com/{SYNTHETIC_REPO}/pull/77",
+            "title": "IPW-407 pr revision guard",
+            "headBranch": "feat/ipw-407",
+            "baseBranch": "main",
+            "mergeStrategy": None,
+            "state": "open",
+        }
+        # PR opened at B (10:05), then older check for A (09:58) AND late-finishing check for A (10:06) arrive!
+        ledger.ingest(
+            build_progress_event(
+                event_type="pr_opened", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            )
+        )
+        ledger.ingest(
+            build_progress_event(
+                event_type="pr_opened", event_time="2026-11-29T10:05:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            )
+        )
+        ledger.ingest(
+            build_progress_event(
+                event_type="checks_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            )
+        )
+        pr_slot = ledger.state["workItems"]["IPW-407"]["pullRequests"][f"{SYNTHETIC_REPO}#77"]
+        self.assertEqual(pr_slot["commitSha"], SYNTHETIC_COMMIT_2)
+        self.assertEqual(pr_slot["facts"]["validation"], "pending")
+        self.assertIsNone(pr_slot["validatedCommitSha"])
+
+    def test_concurrent_ledger_merge_is_lossless_and_commutative(self) -> None:
+        linked = extract_work_item_linkage(pr_title="IPW-408 concurrent runs")
+        ev1 = build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            pr={"number": 88, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/88", "title": "IPW-408", "headBranch": "feat/ipw-408", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+        )
+        ev2 = build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-88", "url": None},
+        )
+        l_a = ProgressLedger()
+        l_a.ingest(ev1)
+        l_b = ProgressLedger()
+        l_b.ingest(ev2)
+        reconciled_ab = ProgressLedger()
+        reconciled_ab.merge_events(l_a.state["events"])
+        reconciled_ab.merge_events(l_b.state["events"])
+        reconciled_ba = ProgressLedger()
+        reconciled_ba.merge_events(l_b.state["events"])
+        reconciled_ba.merge_events(l_a.state["events"])
+        self.assertEqual(reconciled_ab.state["workItems"], reconciled_ba.state["workItems"])
+        self.assertEqual(len(reconciled_ab.state["events"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

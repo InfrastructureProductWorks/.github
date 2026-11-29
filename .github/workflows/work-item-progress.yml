@@ -3,10 +3,12 @@ name: Work-item progress capture (reusable)
 # Trusted progress-record generator and dry-run Jira preview adapter.
 # - Never checks out untrusted PR head code.
 # - Rejects forked/untrusted PR heads from privileged publication.
-# - Restores the latest accumulated ledger artifact before ingesting each event.
+# - Serializes per-repository ledger updates via concurrency AND losslessly merges
+#   retained ledger/per-run events before canonical-order reconstruction.
 # - Derives deterministic source event timestamps (never wall-clock rerun times).
-# - Resolves deployment/verification work-item linkage automatically from the
-#   accumulated ledger and the commit's associated PR/commit metadata.
+# - Handles pull_request, pull_request_review, check_run, check_suite, workflow_run,
+#   push, deployment_status, and explicit workflow_dispatch events without ever
+#   defaulting unknown/failed checks to checks_passed or overwriting merged/draft PR state.
 # - External Jira delivery is intentionally disabled (no Jira credentials required).
 on:
   workflow_call:
@@ -86,6 +88,9 @@ jobs:
   capture-progress:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    concurrency:
+      group: ipw-work-item-progress-${{ github.repository }}
+      cancel-in-progress: false
     steps:
       - name: Checkout trusted org progress helper only
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -95,7 +100,7 @@ jobs:
           path: .ipw-progress-helper
           persist-credentials: false
 
-      - name: Restore latest accumulated work-item progress ledger
+      - name: Restore and losslessly reconcile retained progress ledger artifacts
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
@@ -103,39 +108,53 @@ jobs:
           set -euo pipefail
           mkdir -p artifacts/work-item-progress
           python3 - <<'PY'
-          import io, json, os, subprocess, zipfile
+          import io, json, os, subprocess, sys, zipfile
           from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import ProgressLedger
 
           repo = os.environ["GH_REPOSITORY"]
           out_dir = Path("artifacts/work-item-progress")
+          ledger = ProgressLedger()
+
+          # Reconcile latest rolling ledger(s) plus recent per-run snapshots so overlapping runs never drop events
           res = subprocess.run(
-              ["gh", "api", f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=10"],
+              ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=30"],
               capture_output=True, text=True,
           )
           if res.returncode != 0:
-              print("No prior accumulated ledger accessible (starting fresh).")
+              print("No prior progress artifacts accessible (starting fresh).")
               raise SystemExit(0)
-          artifacts = [
+          candidates = [
               a for a in json.loads(res.stdout).get("artifacts", [])
               if not a.get("expired", False)
+              and (a.get("name") == "work-item-progress-ledger" or str(a.get("name", "")).startswith("work-item-progress-"))
           ]
-          if not artifacts:
-              print("No non-expired prior ledger artifact found (starting fresh).")
-              raise SystemExit(0)
-          artifacts.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-          latest = artifacts[0]
-          dl = subprocess.run(
-              ["gh", "api", f"repos/{repo}/actions/artifacts/{latest['id']}/zip"],
-              capture_output=True,
-          )
-          if dl.returncode != 0 or not dl.stdout:
-              print("Prior ledger download unavailable (starting fresh).")
-              raise SystemExit(0)
-          with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
-              for member in ("ledger.json", "events.jsonl"):
-                  if member in zf.namelist():
-                      (out_dir / member).write_bytes(zf.read(member))
-          print(f"Restored prior accumulated ledger artifact id={latest['id']} created_at={latest.get('created_at')}")
+          candidates.sort(key=lambda a: a.get("created_at", ""))
+          # Merge up to the 20 most recent matching artifacts losslessly (deduped by eventId)
+          merged_count = 0
+          for art in candidates[-20:]:
+              dl = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/artifacts/{art['id']}/zip"],
+                  capture_output=True,
+              )
+              if dl.returncode != 0 or not dl.stdout:
+                  continue
+              try:
+                  with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
+                      if "ledger.json" in zf.namelist():
+                          data = json.loads(zf.read("ledger.json").decode("utf-8"))
+                          merged_count += ledger.merge_events(data.get("events", []))
+                      elif "event.json" in zf.namelist():
+                          ev = json.loads(zf.read("event.json").decode("utf-8"))
+                          merged_count += ledger.merge_events([ev])
+              except Exception:
+                  continue
+          ledger.save(out_dir / "ledger.json")
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          print(f"Reconciled {merged_count} unique prior progress events into accumulated ledger.")
           PY
 
       - name: Generate versioned progress event and dry-run Jira preview
@@ -184,6 +203,14 @@ jobs:
           run_url = os.environ["GH_RUN_URL"]
           payload = json.loads(Path(os.environ["GH_EVENT_PATH"]).read_text(encoding="utf-8"))
 
+          def _skip(reason: str) -> None:
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(
+                  f"### Work-Item Progress Capture Skipped\n\n{reason}\n",
+                  encoding="utf-8",
+              )
+              Path(os.environ["GITHUB_OUTPUT"]).open("a").write("emitted=false\n")
+              sys.exit(0)
+
           pr_data = payload.get("pull_request")
           if pr_data:
               head_repo = (pr_data.get("head") or {}).get("repo", {}).get("full_name")
@@ -196,11 +223,7 @@ jobs:
                       is_fork=is_fork,
                   )
               except UnauthorizedPublishError as exc:
-                  Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(
-                      f"### Work-Item Progress Capture Skipped (Trust Boundary)\n\n{exc}\n",
-                      encoding="utf-8",
-                  )
-                  sys.exit(0)
+                  _skip(f"Trust boundary: {exc}")
 
           out_dir = Path("artifacts/work-item-progress")
           ledger_path = out_dir / "ledger.json"
@@ -260,7 +283,7 @@ jobs:
                           "approved": "review_approved",
                           "changes_requested": "review_changes_requested",
                       }.get(rstate, "review_requested")
-                  elif action == "converted_to_draft" or (action == "opened" and draft):
+                  elif action == "converted_to_draft":
                       event_type = "pr_drafted"
                   elif action == "ready_for_review":
                       event_type = "pr_ready_for_review"
@@ -271,7 +294,54 @@ jobs:
                   elif action == "closed":
                       event_type = "pr_merged" if merged else "pr_closed_unmerged"
                   else:
-                      event_type = "pr_opened"
+                      # Preserve actual lifecycle state for metadata-only actions (edited, synchronize, opened)
+                      event_type = {
+                          "merged": "pr_merged",
+                          "closed_unmerged": "pr_closed_unmerged",
+                          "draft": "pr_drafted",
+                          "open": "pr_opened",
+                      }[pr_state]
+          elif ev_name in ("check_run", "check_suite", "workflow_run"):
+              chk = payload.get(ev_name) or {}
+              status = (chk.get("status") or "").lower()
+              conclusion = (chk.get("conclusion") or "").lower()
+              if status != "completed" or not conclusion:
+                  _skip(f"{ev_name} is not yet completed (status={status!r}, conclusion={conclusion!r}).")
+              commit_sha = chk.get("head_sha") or sha
+              if not source_event_time:
+                  source_event_time = chk.get("completed_at") or chk.get("updated_at") or chk.get("created_at") or ""
+              if seq == 0 and isinstance(chk.get("id"), int):
+                  seq = chk["id"]
+              if chk.get("html_url"):
+                  evidence_links.append(chk["html_url"])
+              if not event_type:
+                  if conclusion in ("success", "neutral", "skipped"):
+                      event_type = "checks_passed"
+                  else:
+                      event_type = "checks_failed"
+              chk_prs = chk.get("pull_requests") or []
+              if chk_prs:
+                  p0 = chk_prs[0]
+                  pnum = int(p0["number"])
+                  p_res = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pnum}"], capture_output=True, text=True)
+                  if p_res.returncode == 0:
+                      pdata = json.loads(p_res.stdout)
+                      pr_title = pdata.get("title") or ""
+                      pr_body = pdata.get("body") or ""
+                      head_branch = (pdata.get("head") or {}).get("ref") or ""
+                      merged = bool(pdata.get("merged", False))
+                      draft = bool(pdata.get("draft", False))
+                      pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pdata.get("state") == "closed" else "open"))
+                      pr_obj = {
+                          "number": pnum,
+                          "url": pdata.get("html_url") or f"https://github.com/{repo}/pull/{pnum}",
+                          "title": pr_title,
+                          "headBranch": head_branch,
+                          "baseBranch": (pdata.get("base") or {}).get("ref") or "main",
+                          "mergeStrategy": "merge" if merged else None,
+                          "state": pr_state,
+                      }
+              summary = summary or f"{ev_name} `{chk.get('name', 'check')}` completed with conclusion `{conclusion}`."
           elif ev_name == "deployment_status":
               dep = payload.get("deployment") or {}
               dst = payload.get("deployment_status") or {}
@@ -309,7 +379,7 @@ jobs:
               summary = summary or f"Main branch updated at {commit_sha[:10]}"
 
           if not event_type:
-              event_type = "checks_passed"
+              _skip(f"Unsupported event `{ev_name}` without explicit `event_type` input; refusing to synthesize default validation result.")
 
           if os.environ.get("INPUT_ENVIRONMENT_NAME"):
               env_obj = {
@@ -344,7 +414,7 @@ jobs:
               k.strip() for k in os.environ.get("INPUT_WORK_ITEMS", "").split(",") if k.strip()
           ] or None
 
-          if not explicit_items and not pr_data:
+          if not explicit_items and not pr_data and not pr_title:
               ledger_items = ledger.work_items_for_commit(repo, commit_sha)
               if ledger_items:
                   explicit_items = ledger_items
@@ -404,11 +474,13 @@ jobs:
 
           (out_dir / "event.json").write_text(json.dumps(event, indent=2, sort_keys=True) + "\n", encoding="utf-8")
           ledger.save(ledger_path)
-          if receipt["status"] != "duplicate_ignored":
-              ledger.append_jsonl(out_dir / "events.jsonl", event)
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
           preview_md = adapter.render_markdown_preview(event, ledger.state["workItems"])
           (out_dir / "jira-preview.md").write_text(preview_md, encoding="utf-8")
           Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          Path(os.environ["GITHUB_OUTPUT"]).open("a").write("emitted=true\n")
           print(json.dumps({
               "eventId": event["eventId"],
               "eventTime": event["eventTime"],
@@ -420,6 +492,7 @@ jobs:
           PY
 
       - name: Retain per-run immutable progress event and dry-run preview artifact
+        if: steps.emit.outputs.emitted == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: work-item-progress-${{ github.run_id }}-${{ github.run_attempt }}
@@ -428,6 +501,7 @@ jobs:
           retention-days: 90
 
       - name: Persist accumulated ledger artifact for subsequent runs
+        if: steps.emit.outputs.emitted == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: work-item-progress-ledger
