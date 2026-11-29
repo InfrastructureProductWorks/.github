@@ -1,0 +1,57 @@
+name: Work-item progress automation validation
+
+on:
+  pull_request:
+    paths:
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - .github/workflows/work-item-*.yml
+      - contracts/work-item-progress-event.v1.schema.json
+      - docs/WORK-ITEM-PROGRESS-AUTOMATION.md
+      - examples/work-item-progress-*
+      - scripts/work_item_progress.py
+      - scripts/jira_progress_adapter.py
+      - tests/test_work_item_progress.py
+  push:
+    branches: [main]
+    paths:
+      - .github/PULL_REQUEST_TEMPLATE.md
+      - .github/workflows/work-item-*.yml
+      - contracts/work-item-progress-event.v1.schema.json
+      - docs/WORK-ITEM-PROGRESS-AUTOMATION.md
+      - examples/work-item-progress-*
+      - scripts/work_item_progress.py
+      - scripts/jira_progress_adapter.py
+      - tests/test_work_item_progress.py
+
+permissions:
+  contents: read
+
+jobs:
+  validate-progress-automation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Run work-item progress unit, lifecycle, reliability, and security tests
+        run: python3 -m unittest discover -s tests -p "test_work_item_progress.py" -v
+      - name: Verify committed synthetic demo artifacts match deterministic generator
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          from tests.test_work_item_progress import run_synthetic_six_stage_demo
+
+          demo_ledger, preview_md = run_synthetic_six_stage_demo()
+          committed_json = json.loads(Path("examples/work-item-progress-synthetic-demo.json").read_text(encoding="utf-8"))
+          assert demo_ledger == committed_json, "Committed synthetic demo JSON drifted from deterministic generator"
+          committed_md = Path("examples/work-item-progress-jira-preview.md").read_text(encoding="utf-8")
+          assert preview_md == committed_md, "Committed synthetic Jira preview drifted from deterministic generator"
+          if "GITHUB_STEP_SUMMARY" in os.environ:
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          print("Synthetic 6-stage demo artifacts verified deterministically.")
+          PY

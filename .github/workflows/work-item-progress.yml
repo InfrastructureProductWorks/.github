@@ -1,0 +1,1061 @@
+name: Work-item progress capture (reusable)
+
+# Trusted progress-record generator and dry-run Jira preview adapter.
+# - Never checks out untrusted PR head code.
+# - Rejects forked/untrusted PR heads from privileged publication.
+# - Serializes per-repository ledger updates via concurrency AND losslessly merges
+#   retained ledger/per-run events before canonical-order reconstruction.
+# - Derives deterministic source event timestamps (never wall-clock rerun times).
+# - Handles pull_request, pull_request_review, check_run, check_suite, workflow_run,
+#   push, deployment_status, and explicit workflow_dispatch events without ever
+#   defaulting unknown/failed checks to checks_passed or overwriting merged/draft PR state.
+# - External Jira delivery is intentionally disabled (no Jira credentials required).
+on:
+  workflow_call:
+    inputs:
+      event_type:
+        description: Explicit progress event type (auto-derived when omitted)
+        required: false
+        type: string
+        default: ""
+      event_time:
+        description: Explicit RFC3339 source event timestamp (auto-derived from GitHub payload when omitted)
+        required: false
+        type: string
+        default: ""
+      sequence:
+        description: Deterministic monotonic tie-breaker sequence for same-second source events
+        required: false
+        type: number
+        default: 0
+      environment_name:
+        description: Target environment name (for deployment, verification, rollback, acceptance)
+        required: false
+        type: string
+        default: ""
+      deployment_id:
+        description: Optional deployment ID
+        required: false
+        type: string
+        default: ""
+      environment_url:
+        description: Optional HTTPS environment URL
+        required: false
+        type: string
+        default: ""
+      artifact_name:
+        description: Optional immutable artifact name
+        required: false
+        type: string
+        default: ""
+      artifact_digest:
+        description: Optional sha256 artifact digest
+        required: false
+        type: string
+        default: ""
+      prior_artifact_digest:
+        description: Optional retained prior sha256 artifact digest for rollback
+        required: false
+        type: string
+        default: ""
+      work_items:
+        description: Optional comma-separated work-item keys (for manual/deployment/verification events)
+        required: false
+        type: string
+        default: ""
+      summary:
+        description: Optional human-readable event summary
+        required: false
+        type: string
+        default: ""
+      synthetic:
+        description: Mark emitted record as synthetic
+        required: false
+        type: boolean
+        default: false
+      helper_ref:
+        description: Exact ref/SHA of InfrastructureProductWorks/.github helper scripts
+        required: false
+        type: string
+        default: main
+      trusted_caller_workflows:
+        description: Comma-separated repo workflow paths authorized to share progress history across callers
+        required: false
+        type: string
+        default: ".github/workflows/work-item-progress.yml"
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+
+jobs:
+  capture-progress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      emitted: ${{ steps.emit.outputs.emitted }}
+      capture_id: ${{ steps.emit.outputs.capture_id }}
+      artifact_name: ${{ steps.emit.outputs.artifact_name }}
+    steps:
+      - name: Checkout trusted org progress helper only
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: InfrastructureProductWorks/.github
+          ref: ${{ inputs.helper_ref }}
+          path: .ipw-progress-helper
+          persist-credentials: false
+
+      - name: Restore and losslessly reconcile retained progress ledger artifacts
+        id: restore
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          TRUSTED_CALLER_WORKFLOWS: ${{ inputs.trusted_caller_workflows }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/work-item-progress
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import ProgressLedger, RestoreDeferredError, reconcile_retained_artifacts
+
+          repo = os.environ["GH_REPOSITORY"]
+          run_id = int(os.environ["GH_RUN_ID"])
+          default_branch = os.environ.get("GH_DEFAULT_BRANCH", "").strip() or None
+          out_dir = Path("artifacts/work-item-progress")
+          ledger = ProgressLedger()
+
+          def defer_restore(reason: str) -> None:
+              print(f"Deferring progress publication: {reason}", file=sys.stderr)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+                  fh.write("restore_ok=false\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(
+                          "### Work-Item Progress Automation Deferred\n\n"
+                          f"- **Reason:** {reason}\n"
+                          "- **Action:** Skipped event emission and retained ledger publication to avoid overwriting prior progress history with an empty or partial ledger.\n"
+                      )
+              sys.exit(0)
+
+          def resolve_trusted_workflow_ids() -> set[int]:
+              paths = {
+                  p.strip().lstrip("/")
+                  for p in os.environ.get("TRUSTED_CALLER_WORKFLOWS", "").split(",")
+                  if p.strip()
+              }
+              if not paths:
+                  return set()
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_restore(f"failed to list repository workflows to authenticate trusted callers (rc={res.returncode})")
+              try:
+                  pages = json.loads(res.stdout)
+              except json.JSONDecodeError as exc:
+                  defer_restore(f"invalid JSON listing repository workflows: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_restore("unexpected repository workflows payload shape")
+              found: set[int] = set()
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("workflows", []), list):
+                      defer_restore("malformed repository workflows page")
+                  for wf in page.get("workflows", []):
+                      if not isinstance(wf, dict):
+                          continue
+                      wpath = str(wf.get("path", "")).lstrip("/")
+                      wid = wf.get("id")
+                      if wpath in paths and isinstance(wid, int) and wid > 0:
+                          found.add(wid)
+              return found
+
+          def fetch_run(rid: int) -> dict:
+              res = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{rid}"], capture_output=True, text=True)
+              if res.returncode != 0 or not res.stdout.strip():
+                  raise RuntimeError(f"gh api run {rid} rc={res.returncode}")
+              return json.loads(res.stdout)
+
+          def list_artifacts(query: str) -> list:
+              res = subprocess.run(["gh", "api", "--paginate", "--slurp", query], capture_output=True, text=True)
+              if res.returncode != 0 or not res.stdout.strip():
+                  raise RuntimeError(f"gh api list rc={res.returncode}")
+              pages = json.loads(res.stdout)
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  raise RuntimeError("unexpected artifact listing payload shape")
+              items = []
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("artifacts", []), list):
+                      raise RuntimeError("malformed artifact listing page")
+                  items.extend(page.get("artifacts", []))
+              return items
+
+          def download_zip(aid: int) -> bytes:
+              dl = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{aid}/zip"], capture_output=True)
+              if dl.returncode != 0 or not dl.stdout:
+                  raise RuntimeError(f"gh api zip {aid} rc={dl.returncode}")
+              return dl.stdout
+
+          trusted_workflow_ids = resolve_trusted_workflow_ids()
+          try:
+              stats = reconcile_retained_artifacts(
+                  ledger=ledger,
+                  expected_repo=repo,
+                  current_run_id=run_id,
+                  default_branch=default_branch,
+                  fetch_run_fn=fetch_run,
+                  list_artifacts_fn=list_artifacts,
+                  download_zip_fn=download_zip,
+                  trusted_workflow_ids=trusted_workflow_ids,
+              )
+          except RestoreDeferredError as exc:
+              defer_restore(str(exc))
+
+          ledger.save(out_dir / "ledger.json")
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write("restore_ok=true\n")
+          print(
+              f"Reconciled {stats['mergedCount']} unique prior progress events from {stats['trustedCount']} "
+              f"authenticated artifacts (rejected {stats['rejectedUntrusted']} unauthenticated/untrusted)."
+          )
+          PY
+
+      - name: Generate versioned progress event and dry-run Jira preview
+        id: emit
+        if: steps.restore.outputs.restore_ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_REF: ${{ github.ref }}
+          GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_EVENT_PATH: ${{ github.event_path }}
+          INPUT_EVENT_TYPE: ${{ inputs.event_type }}
+          INPUT_EVENT_TIME: ${{ inputs.event_time }}
+          INPUT_SEQUENCE: ${{ inputs.sequence }}
+          INPUT_ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+          INPUT_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          INPUT_ENVIRONMENT_URL: ${{ inputs.environment_url }}
+          INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          INPUT_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+          INPUT_PRIOR_ARTIFACT_DIGEST: ${{ inputs.prior_artifact_digest }}
+          INPUT_WORK_ITEMS: ${{ inputs.work_items }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
+          INPUT_SYNTHETIC: ${{ inputs.synthetic }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import (
+              ProgressLedger,
+              UnauthorizedPublishError,
+              assert_trusted_publish_context,
+              build_progress_event,
+              carry_linkage_from_pr_or_commit,
+              derive_effective_review_event,
+              extract_work_item_linkage,
+              normalize_utc_timestamp,
+              summarize_commit_validations,
+          )
+          from jira_progress_adapter import DryRunProgressAdapter
+
+          ev_name = os.environ["GH_EVENT_NAME"]
+          repo = os.environ["GH_REPOSITORY"]
+          sha = os.environ["GH_SHA"]
+          run_url = os.environ["GH_RUN_URL"]
+          payload = json.loads(Path(os.environ["GH_EVENT_PATH"]).read_text(encoding="utf-8"))
+
+          def _skip(reason: str) -> None:
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(
+                  f"### Work-Item Progress Capture Skipped\n\n{reason}\n",
+                  encoding="utf-8",
+              )
+              Path(os.environ["GITHUB_OUTPUT"]).open("a").write("emitted=false\n")
+              sys.exit(0)
+
+          pr_data = payload.get("pull_request")
+          if pr_data:
+              head_repo_obj = (pr_data.get("head") or {}).get("repo") or {}
+              head_repo = head_repo_obj.get("full_name")
+              is_fork = bool(head_repo_obj.get("fork", False))
+              try:
+                  assert_trusted_publish_context(
+                      event_name=ev_name,
+                      head_repo=head_repo,
+                      base_repo=repo,
+                      is_fork=is_fork,
+                      require_head_repo=True,
+                  )
+              except UnauthorizedPublishError as exc:
+                  _skip(f"Trust boundary: {exc}")
+
+          out_dir = Path("artifacts/work-item-progress")
+          ledger_path = out_dir / "ledger.json"
+          ledger = ProgressLedger.load(ledger_path)
+
+          event_type = os.environ.get("INPUT_EVENT_TYPE", "").strip()
+          source_event_time = os.environ.get("INPUT_EVENT_TIME", "").strip()
+          seq = int(float(os.environ.get("INPUT_SEQUENCE", "0") or "0"))
+          pr_obj = None
+          env_obj = None
+          art_obj = None
+          evidence_links = [run_url]
+          summary = os.environ.get("INPUT_SUMMARY", "").strip()
+          pr_title = ""
+          pr_body = ""
+          head_branch = ""
+          commit_msgs: list[str] = []
+          commit_sha = sha
+
+          if pr_data:
+              pr_title = pr_data.get("title") or ""
+              pr_body = pr_data.get("body") or ""
+              head_branch = (pr_data.get("head") or {}).get("ref") or ""
+              base_branch = (pr_data.get("base") or {}).get("ref") or "main"
+              if ev_name == "pull_request_review":
+                  rev = payload.get("review") or {}
+                  rstate = (rev.get("state") or "").lower()
+                  if payload.get("action") == "dismissed" or rstate == "dismissed":
+                      commit_sha = (pr_data.get("head") or {}).get("sha") or sha
+                  else:
+                      commit_sha = rev.get("commit_id") or (pr_data.get("head") or {}).get("sha") or sha
+              elif bool(pr_data.get("merged", False)) and pr_data.get("merge_commit_sha"):
+                  commit_sha = pr_data["merge_commit_sha"]
+              else:
+                  commit_sha = (pr_data.get("head") or {}).get("sha") or sha
+              pr_url = pr_data.get("html_url") or f"https://github.com/{repo}/pull/{pr_data['number']}"
+              evidence_links.append(pr_url)
+              merged = bool(pr_data.get("merged", False))
+              draft = bool(pr_data.get("draft", False))
+              pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pr_data.get("state") == "closed" else "open"))
+              pr_obj = {
+                  "number": int(pr_data["number"]),
+                  "url": pr_url,
+                  "title": pr_title,
+                  "headBranch": head_branch,
+                  "baseBranch": base_branch,
+                  "mergeStrategy": "merge" if merged else None,
+                  "state": pr_state,
+              }
+              if not source_event_time:
+                  if ev_name == "pull_request_review":
+                      rev = payload.get("review") or {}
+                      rstate = (rev.get("state") or "").lower()
+                      if payload.get("action") == "dismissed" or rstate == "dismissed":
+                          source_event_time = pr_data.get("updated_at") or ""
+                          if seq == 0:
+                              seq = int(os.environ.get("GH_RUN_ID", "0") or "0")
+                      else:
+                          source_event_time = rev.get("submitted_at") or pr_data.get("updated_at") or ""
+                          if seq == 0 and isinstance(rev.get("id"), int):
+                              seq = rev["id"]
+                  elif merged and payload.get("action") == "closed" and pr_data.get("merged_at"):
+                      source_event_time = pr_data["merged_at"]
+                  elif pr_data.get("closed_at") and payload.get("action") == "closed":
+                      source_event_time = pr_data["closed_at"]
+                  else:
+                      source_event_time = pr_data.get("updated_at") or pr_data.get("created_at") or ""
+                      if payload.get("action") == "edited" and seq == 0:
+                          seq = int(os.environ.get("GH_RUN_ID", "0") or "0")
+              if not event_type:
+                  action = payload.get("action", "")
+                  if ev_name == "pull_request_review":
+                      cur_rev = payload.get("review") or {}
+                      rstate = (cur_rev.get("state") or "").lower()
+                      if action != "dismissed" and rstate not in ("approved", "changes_requested", "dismissed"):
+                          _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
+                      revs_res = subprocess.run(
+                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls/{pr_data['number']}/reviews?per_page=100"],
+                          capture_output=True, text=True,
+                      )
+                      if revs_res.returncode != 0 or not revs_res.stdout.strip():
+                          _skip(f"Unable to fetch PR #{pr_data['number']} reviews for aggregate decision; deferring fail-closed.")
+                      try:
+                          rev_pages = json.loads(revs_res.stdout)
+                      except json.JSONDecodeError:
+                          _skip(f"Malformed PR #{pr_data['number']} reviews payload; deferring fail-closed.")
+                      all_reviews = []
+                      seen_rev_ids = set()
+                      for page in (rev_pages if isinstance(rev_pages, list) else [rev_pages]):
+                          items = page if isinstance(page, list) else ([page] if isinstance(page, dict) else [])
+                          for item in items:
+                              if isinstance(item, dict):
+                                  all_reviews.append(item)
+                                  if item.get("id") is not None:
+                                      seen_rev_ids.add(item["id"])
+                      if cur_rev.get("id") is not None and cur_rev["id"] not in seen_rev_ids:
+                          all_reviews.append(cur_rev)
+                      event_type = derive_effective_review_event(reviews=all_reviews, commit_sha=commit_sha)
+                  elif action == "converted_to_draft":
+                      event_type = "pr_drafted"
+                  elif action == "ready_for_review":
+                      event_type = "pr_ready_for_review"
+                  elif action == "reopened":
+                      event_type = "pr_reopened"
+                  elif action == "review_requested":
+                      event_type = "review_requested"
+                  elif action == "closed":
+                      event_type = "pr_merged" if merged else "pr_closed_unmerged"
+                  else:
+                      # Preserve actual lifecycle state for metadata-only actions (edited, synchronize, opened)
+                      event_type = {
+                          "merged": "pr_merged",
+                          "closed_unmerged": "pr_closed_unmerged",
+                          "draft": "pr_drafted",
+                          "open": "pr_opened",
+                      }[pr_state]
+          elif ev_name in ("check_run", "check_suite", "workflow_run"):
+              chk = payload.get(ev_name) or {}
+              status = (chk.get("status") or "").lower()
+              conclusion = (chk.get("conclusion") or "").lower()
+              if status != "completed" or not conclusion:
+                  _skip(f"{ev_name} is not yet completed (status={status!r}, conclusion={conclusion!r}).")
+              if ev_name == "workflow_run" or chk.get("head_repository") is not None:
+                  chk_head_obj = chk.get("head_repository") or {}
+                  try:
+                      assert_trusted_publish_context(
+                          event_name=ev_name,
+                          head_repo=chk_head_obj.get("full_name"),
+                          base_repo=repo,
+                          is_fork=bool(chk_head_obj.get("fork", False)),
+                          require_head_repo=True,
+                      )
+                  except UnauthorizedPublishError as exc:
+                      _skip(f"Trust boundary: {exc}")
+              chk_prs = chk.get("pull_requests") or []
+              if chk_prs:
+                  p0 = chk_prs[0]
+                  pnum = int(p0["number"])
+                  p_res = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pnum}"], capture_output=True, text=True)
+                  if p_res.returncode != 0 or not p_res.stdout.strip():
+                      _skip(f"Unable to verify trust context of associated PR #{pnum}; failing closed.")
+                  pdata = json.loads(p_res.stdout)
+                  p_head_obj = (pdata.get("head") or {}).get("repo") or {}
+                  try:
+                      assert_trusted_publish_context(
+                          event_name=ev_name,
+                          head_repo=p_head_obj.get("full_name"),
+                          base_repo=repo,
+                          is_fork=bool(p_head_obj.get("fork", False)),
+                          require_head_repo=True,
+                      )
+                  except UnauthorizedPublishError as exc:
+                      _skip(f"Trust boundary: {exc}")
+                  pr_title = pdata.get("title") or ""
+                  pr_body = pdata.get("body") or ""
+                  head_branch = (pdata.get("head") or {}).get("ref") or ""
+                  merged = bool(pdata.get("merged", False))
+                  draft = bool(pdata.get("draft", False))
+                  pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pdata.get("state") == "closed" else "open"))
+                  pr_obj = {
+                      "number": pnum,
+                      "url": pdata.get("html_url") or f"https://github.com/{repo}/pull/{pnum}",
+                      "title": pr_title,
+                      "headBranch": head_branch,
+                      "baseBranch": (pdata.get("base") or {}).get("ref") or "main",
+                      "mergeStrategy": "merge" if merged else None,
+                      "state": pr_state,
+                  }
+              commit_sha = chk.get("head_sha") or sha
+              if not source_event_time:
+                  source_event_time = chk.get("completed_at") or chk.get("updated_at") or chk.get("created_at") or ""
+              if seq == 0 and isinstance(chk.get("id"), int):
+                  seq = chk["id"]
+              if chk.get("html_url"):
+                  evidence_links.append(chk["html_url"])
+              if not event_type:
+                  # Aggregate latest trusted same-repo workflow runs & check-runs per workflow/context
+                  # for BOTH passing and failing completions so a superseded failure cannot revoke current validation.
+                  runs_res = subprocess.run(
+                      ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
+                      capture_output=True, text=True,
+                  )
+                  cr_res = subprocess.run(
+                      ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit_sha}/check-runs?per_page=100"],
+                      capture_output=True, text=True,
+                  )
+                  if (
+                      runs_res.returncode != 0
+                      or not runs_res.stdout.strip()
+                      or cr_res.returncode != 0
+                      or not cr_res.stdout.strip()
+                  ):
+                      _skip(
+                          f"Aggregate check/workflow lookup failed for commit {commit_sha[:10]} "
+                          f"(runs_rc={runs_res.returncode}, checks_rc={cr_res.returncode}); deferring validation update fail-closed."
+                      )
+                  try:
+                      runs_pages = json.loads(runs_res.stdout)
+                      cr_pages = json.loads(cr_res.stdout)
+                  except json.JSONDecodeError:
+                      _skip(f"Malformed aggregate check API response for commit {commit_sha[:10]}; deferring validation update fail-closed.")
+                  all_runs = [
+                      wr
+                      for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages])
+                      for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else [])
+                  ]
+                  all_checks = [
+                      cr
+                      for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages])
+                      for cr in (page.get("check_runs", []) if isinstance(page, dict) else [])
+                  ]
+                  if ev_name == "workflow_run" and chk.get("id") is not None and not any(r.get("id") == chk.get("id") for r in all_runs):
+                      all_runs.append(chk)
+                  elif ev_name == "check_run" and chk.get("id") is not None and not any(c.get("id") == chk.get("id") for c in all_checks):
+                      all_checks.append(chk)
+                  cur_run_id = int(os.environ["GH_RUN_ID"]) if os.environ.get("GH_RUN_ID", "").isdigit() else None
+                  cur_wf_id = None
+                  if cur_run_id is not None:
+                      cur_meta = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/actions/runs/{cur_run_id}"],
+                          capture_output=True, text=True,
+                      )
+                      if cur_meta.returncode == 0 and cur_meta.stdout.strip():
+                          try:
+                              wf_val = json.loads(cur_meta.stdout).get("workflow_id")
+                              if isinstance(wf_val, int):
+                                  cur_wf_id = wf_val
+                          except json.JSONDecodeError:
+                              pass
+                  outcome = summarize_commit_validations(
+                      workflow_runs=all_runs,
+                      check_runs=all_checks,
+                      expected_repo=repo,
+                      exclude_run_id=cur_run_id,
+                      exclude_workflow_id=cur_wf_id,
+                  )
+                  if outcome == "failed":
+                      event_type = "checks_failed"
+                  elif outcome == "pending":
+                      _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate validation.")
+                  else:
+                      event_type = "checks_passed"
+              summary = summary or f"{ev_name} `{chk.get('name', 'check')}` completed with conclusion `{conclusion}`."
+          elif ev_name == "deployment_status":
+              dep = payload.get("deployment") or {}
+              dst = payload.get("deployment_status") or {}
+              commit_sha = dep.get("sha") or sha
+              env_name = dst.get("environment") or dep.get("environment") or os.environ.get("INPUT_ENVIRONMENT_NAME") or "unknown"
+              env_obj = {
+                  "name": env_name,
+                  "deploymentId": str(dep.get("id", "")),
+                  "url": dst.get("environment_url") or None,
+              }
+              if not source_event_time:
+                  source_event_time = dst.get("created_at") or dst.get("updated_at") or dep.get("created_at") or ""
+              if seq == 0 and isinstance(dst.get("id"), int):
+                  seq = dst["id"]
+              if dst.get("log_url"):
+                  evidence_links.append(dst["log_url"])
+              if not event_type:
+                  st = (dst.get("state") or "").lower()
+                  event_type = {
+                      "success": "deployment_succeeded",
+                      "failure": "deployment_failed",
+                      "error": "deployment_failed",
+                      "in_progress": "deployment_started",
+                      "queued": "deployment_started",
+                      "pending": "deployment_started",
+                  }.get(st, "")
+                  if not event_type:
+                      _skip(f"Non-active deployment_status state {st!r}; preserving current deployment state.")
+              summary = summary or dst.get("description") or f"Deployment {event_type} for {env_name}"
+          elif ev_name == "push":
+              push_ref = payload.get("ref") or os.environ.get("GH_REF", "")
+              default_branch = (
+                  (payload.get("repository") or {}).get("default_branch")
+                  or os.environ.get("GH_DEFAULT_BRANCH", "")
+              )
+              if not default_branch or push_ref != f"refs/heads/{default_branch}":
+                  _skip(
+                      f"Push ref {push_ref!r} is not default branch refs/heads/{default_branch!r}; "
+                      "refusing to synthesize pr_merged."
+                  )
+              head_commit = payload.get("head_commit") or {}
+              if head_commit.get("message"):
+                  commit_msgs.append(head_commit["message"])
+              if head_commit.get("url"):
+                  evidence_links.append(head_commit["url"])
+              if not event_type:
+                  mp_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=10"],
+                      capture_output=True, text=True,
+                  )
+                  if mp_res.returncode != 0 or not mp_res.stdout.strip():
+                      _skip(f"Unable to confirm merged PR for push commit {commit_sha[:10]}; deferring fail-closed.")
+                  try:
+                      mp_list = json.loads(mp_res.stdout)
+                  except json.JSONDecodeError:
+                      _skip(f"Malformed commits/pulls response for push commit {commit_sha[:10]}; deferring fail-closed.")
+                  merged_prs = [
+                      p for p in (mp_list if isinstance(mp_list, list) else [])
+                      if isinstance(p, dict)
+                      and p.get("merged_at")
+                      and ((p.get("base") or {}).get("ref") or default_branch) == default_branch
+                  ]
+                  if not merged_prs:
+                      _skip(f"Push commit {commit_sha[:10]} on {default_branch} has no confirmed merged PR; refusing to synthesize pr_merged.")
+                  mpr = merged_prs[0]
+                  pr_title = mpr.get("title") or ""
+                  pr_body = mpr.get("body") or ""
+                  head_branch = (mpr.get("head") or {}).get("ref") or ""
+                  mpr_url = mpr.get("html_url") or f"https://github.com/{repo}/pull/{mpr['number']}"
+                  if mpr_url not in evidence_links:
+                      evidence_links.append(mpr_url)
+                  pr_obj = {
+                      "number": int(mpr["number"]),
+                      "url": mpr_url,
+                      "title": pr_title,
+                      "headBranch": head_branch,
+                      "baseBranch": (mpr.get("base") or {}).get("ref") or default_branch,
+                      "mergeStrategy": "merge",
+                      "state": "merged",
+                  }
+                  if not source_event_time:
+                      source_event_time = mpr.get("merged_at") or head_commit.get("timestamp") or ""
+                  event_type = "pr_merged"
+              summary = summary or (
+                  f"PR #{pr_obj['number']} merged into {default_branch} at {commit_sha[:10]}"
+                  if pr_obj
+                  else f"Main branch updated at {commit_sha[:10]}"
+              )
+
+          if not event_type:
+              _skip(f"Unsupported event `{ev_name}` without explicit `event_type` input; refusing to synthesize default validation result.")
+
+          if os.environ.get("INPUT_ENVIRONMENT_NAME"):
+              env_obj = {
+                  "name": os.environ["INPUT_ENVIRONMENT_NAME"],
+                  "deploymentId": os.environ.get("INPUT_DEPLOYMENT_ID") or None,
+                  "url": os.environ.get("INPUT_ENVIRONMENT_URL") or None,
+              }
+          if os.environ.get("INPUT_ARTIFACT_NAME") and os.environ.get("INPUT_ARTIFACT_DIGEST"):
+              art_obj = {
+                  "name": os.environ["INPUT_ARTIFACT_NAME"],
+                  "digest": os.environ["INPUT_ARTIFACT_DIGEST"],
+                  "priorDigest": os.environ.get("INPUT_PRIOR_ARTIFACT_DIGEST") or None,
+                  "sourceRevision": commit_sha,
+              }
+
+          # Normalize deterministic source timestamp; use the immutable capture job/run timestamp
+          # for explicit deployment/verification/rollback/acceptance events instead of older commit dates.
+          if not source_event_time:
+              jobs_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{os.environ['GH_RUN_ID']}/jobs?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if jobs_res.returncode == 0 and jobs_res.stdout.strip():
+                  try:
+                      jobs_list = (json.loads(jobs_res.stdout) or {}).get("jobs") or []
+                      active_capture_jobs = [
+                          j for j in jobs_list
+                          if isinstance(j, dict)
+                          and "capture-progress" in str(j.get("name", "")).lower()
+                          and j.get("started_at")
+                      ]
+                      if active_capture_jobs:
+                          latest_job = max(
+                              active_capture_jobs,
+                              key=lambda j: (str(j.get("started_at") or ""), int(j.get("id") or 0)),
+                          )
+                          source_event_time = str(latest_job["started_at"])
+                          if seq == 0 and isinstance(latest_job.get("id"), int):
+                              seq = int(latest_job["id"])
+                  except json.JSONDecodeError:
+                      pass
+          if not source_event_time:
+              run_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{os.environ['GH_RUN_ID']}"],
+                  capture_output=True, text=True,
+              )
+              if run_res.returncode == 0 and run_res.stdout.strip():
+                  run_json = json.loads(run_res.stdout)
+                  source_event_time = run_json.get("updated_at") or run_json.get("created_at") or ""
+          if not source_event_time:
+              _skip("Deterministic source event timestamp unavailable; supply inputs.event_time explicitly.")
+          event_time_utc = normalize_utc_timestamp(source_event_time)
+
+          # Resolve PR slot and work-item linkage: explicit input -> PR payload -> restored ledger -> associated PR/commit API
+          explicit_items = [
+              k.strip() for k in os.environ.get("INPUT_WORK_ITEMS", "").split(",") if k.strip()
+          ] or None
+
+          if not explicit_items and not pr_data and not pr_title:
+              ledger_items = ledger.work_items_for_commit(repo, commit_sha)
+              if ledger_items:
+                  explicit_items = ledger_items
+
+          needs_pr_slot = pr_obj is None and ev_name in ("check_run", "check_suite", "workflow_run", "push")
+          if needs_pr_slot:
+              retained_pr = ledger.pr_for_commit(repo, commit_sha)
+              if retained_pr is not None:
+                  pr_obj = retained_pr
+                  pr_title = pr_title or str(retained_pr.get("title") or "")
+                  head_branch = head_branch or str(retained_pr.get("headBranch") or "")
+                  if retained_pr.get("url") and retained_pr["url"] not in evidence_links:
+                      evidence_links.append(retained_pr["url"])
+                  needs_pr_slot = False
+
+          if needs_pr_slot or (not explicit_items and not pr_data and not pr_title):
+              p_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/commits/{commit_sha}/pulls?per_page=5"],
+                  capture_output=True, text=True,
+              )
+              if p_res.returncode != 0 and ev_name in ("check_run", "check_suite", "workflow_run"):
+                  _skip(f"Associated PR trust lookup failed for commit {commit_sha[:10]}; deferring fail-closed.")
+              if p_res.returncode == 0 and p_res.stdout.strip():
+                  assoc_prs = json.loads(p_res.stdout)
+                  if isinstance(assoc_prs, list) and assoc_prs:
+                      assoc = assoc_prs[0]
+                      if not assoc.get("merged_at"):
+                          a_head_obj = (assoc.get("head") or {}).get("repo") or {}
+                          try:
+                              assert_trusted_publish_context(
+                                  event_name=ev_name,
+                                  head_repo=a_head_obj.get("full_name"),
+                                  base_repo=repo,
+                                  is_fork=bool(a_head_obj.get("fork", False)),
+                                  require_head_repo=True,
+                              )
+                          except UnauthorizedPublishError as exc:
+                              _skip(f"Trust boundary: {exc}")
+                      pr_title = assoc.get("title") or pr_title
+                      pr_body = assoc.get("body") or pr_body
+                      head_branch = (assoc.get("head") or {}).get("ref") or head_branch
+                      assoc_url = assoc.get("html_url") or (
+                          f"https://github.com/{repo}/pull/{assoc['number']}" if assoc.get("number") else ""
+                      )
+                      if assoc_url and assoc_url not in evidence_links:
+                          evidence_links.append(assoc_url)
+                      if pr_obj is None and isinstance(assoc.get("number"), int) and assoc_url:
+                          a_merged = bool(assoc.get("merged_at"))
+                          a_draft = bool(assoc.get("draft", False))
+                          a_state = "merged" if a_merged else ("draft" if a_draft else ("closed_unmerged" if assoc.get("state") == "closed" else "open"))
+                          pr_obj = {
+                              "number": int(assoc["number"]),
+                              "url": assoc_url,
+                              "title": assoc.get("title") or pr_title,
+                              "headBranch": (assoc.get("head") or {}).get("ref") or head_branch,
+                              "baseBranch": (assoc.get("base") or {}).get("ref") or "main",
+                              "mergeStrategy": "merge" if a_merged else None,
+                              "state": a_state,
+                          }
+              if not explicit_items and not pr_data and not pr_title and not commit_msgs:
+                  c_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/commits/{commit_sha}"],
+                      capture_output=True, text=True,
+                  )
+                  if c_res.returncode == 0 and c_res.stdout.strip():
+                      c_msg = (json.loads(c_res.stdout).get("commit") or {}).get("message") or ""
+                      if c_msg:
+                          commit_msgs.append(c_msg)
+
+          linked = extract_work_item_linkage(
+              pr_body=pr_body,
+              pr_title=pr_title,
+              branch_name=head_branch,
+              commit_messages=commit_msgs,
+              explicit_work_items=explicit_items,
+              allow_unlinked=True,
+          )
+          if not linked["workItems"] and commit_msgs:
+              linked = carry_linkage_from_pr_or_commit(merge_commit_message="\n".join(commit_msgs))
+
+          if env_obj is not None:
+              covered: list[str] = []
+              for msha in ledger.merged_commits_for_repo(repo):
+                  if msha == commit_sha:
+                      covered.append(msha)
+                      continue
+                  cmp_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/compare/{msha}...{commit_sha}"],
+                      capture_output=True, text=True,
+                  )
+                  if cmp_res.returncode != 0:
+                      err_txt = (cmp_res.stderr or "") + (cmp_res.stdout or "")
+                      if "404" in err_txt or "Not Found" in err_txt:
+                          continue
+                      _skip(f"Unable to verify commit ancestry via compare/{msha[:10]}...{commit_sha[:10]} (rc={cmp_res.returncode}); deferring fail-closed.")
+                  if not cmp_res.stdout.strip():
+                      _skip(f"Empty response from compare/{msha[:10]}...{commit_sha[:10]}; deferring fail-closed.")
+                  try:
+                      cmp_status = (json.loads(cmp_res.stdout).get("status") or "").lower()
+                  except json.JSONDecodeError:
+                      _skip(f"Malformed JSON from compare/{msha[:10]}...{commit_sha[:10]}; deferring fail-closed.")
+                  if cmp_status in ("ahead", "identical"):
+                      covered.append(msha)
+              if covered:
+                  env_obj["coveredCommits"] = covered
+                  if not os.environ.get("INPUT_WORK_ITEMS", "").strip():
+                      merged_items: list[str] = list(linked["workItems"])
+                      for csha in covered:
+                          for wi in ledger.work_items_for_commit(repo, csha):
+                              if wi not in merged_items:
+                                  merged_items.append(wi)
+                      if merged_items != linked["workItems"]:
+                          linked = extract_work_item_linkage(explicit_work_items=merged_items, allow_unlinked=True)
+
+          event = build_progress_event(
+              event_type=event_type,
+              event_time=event_time_utc,
+              sequence=seq,
+              repository=repo,
+              commit_sha=commit_sha,
+              work_items=linked["workItems"],
+              linkage=linked["linkage"],
+              synthetic=os.environ.get("INPUT_SYNTHETIC", "false").lower() == "true",
+              pr=pr_obj,
+              artifact=art_obj,
+              environment=env_obj,
+              evidence_links=evidence_links,
+              summary=summary,
+          )
+          receipt = ledger.ingest(event)
+          adapter = DryRunProgressAdapter()
+          delivery = ledger.deliver_pending(adapter)
+
+          (out_dir / "event.json").write_text(json.dumps(event, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          ledger.save(ledger_path)
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          preview_md = adapter.render_markdown_preview(event, ledger.state["workItems"])
+          (out_dir / "jira-preview.md").write_text(preview_md, encoding="utf-8")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          import uuid
+          ev_short = str(event["eventId"]).replace("sha256:", "")[:12]
+          capture_id = f"{ev_short}-{uuid.uuid4().hex[:8]}"
+          artifact_name = f"work-item-progress-{os.environ['GH_RUN_ID']}-{os.environ['GH_RUN_ATTEMPT']}-{capture_id}"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write("emitted=true\n")
+              fh.write(f"capture_id={capture_id}\n")
+              fh.write(f"artifact_name={artifact_name}\n")
+          print(json.dumps({
+              "eventId": event["eventId"],
+              "eventTime": event["eventTime"],
+              "workItems": event["workItems"],
+              "artifactName": artifact_name,
+              "receipt": receipt,
+              "deliveryCount": len(delivery),
+              "totalLedgerEvents": len(ledger.state["events"]),
+          }, indent=2))
+          PY
+
+      - name: Retain per-run immutable progress event and dry-run preview artifact
+        if: steps.emit.outputs.emitted == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.emit.outputs.artifact_name }}
+          path: artifacts/work-item-progress/
+          if-no-files-found: error
+          retention-days: 90
+
+  reconcile-ledger:
+    needs: capture-progress
+    if: needs.capture-progress.outputs.emitted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ipw-work-item-progress-reconcile-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted org progress helper only
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: InfrastructureProductWorks/.github
+          ref: ${{ inputs.helper_ref }}
+          path: .ipw-progress-helper
+          persist-credentials: false
+
+      - name: Download current run immutable progress artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.capture-progress.outputs.artifact_name }}
+          path: artifacts/current-run
+
+      - name: Losslessly reconcile authenticated ledger and per-run artifacts
+        id: reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CURRENT_ARTIFACT_NAME: ${{ needs.capture-progress.outputs.artifact_name }}
+          TRUSTED_CALLER_WORKFLOWS: ${{ inputs.trusted_caller_workflows }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/reconciled-ledger
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import ProgressLedger, RestoreDeferredError, reconcile_retained_artifacts
+          from jira_progress_adapter import DryRunProgressAdapter
+
+          repo = os.environ["GH_REPOSITORY"]
+          run_id = int(os.environ["GH_RUN_ID"])
+          default_branch = os.environ.get("GH_DEFAULT_BRANCH", "").strip() or None
+          out_dir = Path("artifacts/reconciled-ledger")
+          ledger = ProgressLedger()
+
+          def defer_reconcile(reason: str) -> None:
+              print(f"Deferring reconciled ledger publication: {reason}", file=sys.stderr)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+                  fh.write("reconcile_ok=false\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(
+                          "### Reconciled Ledger Publication Deferred\n\n"
+                          f"- **Reason:** {reason}\n"
+                          "- **Action:** Retained per-run event artifact safely; skipped publishing `work-item-progress-ledger` to avoid writing an incomplete ledger.\n"
+                      )
+              sys.exit(0)
+
+          current_event_path = Path("artifacts/current-run/event.json")
+          if not current_event_path.is_file():
+              defer_reconcile("current run artifact is missing event.json")
+          try:
+              current_event = json.loads(current_event_path.read_text(encoding="utf-8"))
+          except json.JSONDecodeError as exc:
+              defer_reconcile(f"invalid current run event.json: {exc}")
+          if not isinstance(current_event, dict):
+              defer_reconcile("malformed current run event.json")
+          ledger.merge_events([current_event])
+
+          def resolve_trusted_workflow_ids() -> set[int]:
+              paths = {
+                  p.strip().lstrip("/")
+                  for p in os.environ.get("TRUSTED_CALLER_WORKFLOWS", "").split(",")
+                  if p.strip()
+              }
+              if not paths:
+                  return set()
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/workflows?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_reconcile(f"failed to list repository workflows to authenticate trusted callers (rc={res.returncode})")
+              try:
+                  pages = json.loads(res.stdout)
+              except json.JSONDecodeError as exc:
+                  defer_reconcile(f"invalid JSON listing repository workflows: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_reconcile("unexpected repository workflows payload shape")
+              found: set[int] = set()
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("workflows", []), list):
+                      defer_reconcile("malformed repository workflows page")
+                  for wf in page.get("workflows", []):
+                      if not isinstance(wf, dict):
+                          continue
+                      wpath = str(wf.get("path", "")).lstrip("/")
+                      wid = wf.get("id")
+                      if wpath in paths and isinstance(wid, int) and wid > 0:
+                          found.add(wid)
+              return found
+
+          def fetch_run(rid: int) -> dict:
+              res = subprocess.run(["gh", "api", f"repos/{repo}/actions/runs/{rid}"], capture_output=True, text=True)
+              if res.returncode != 0 or not res.stdout.strip():
+                  raise RuntimeError(f"gh api run {rid} rc={res.returncode}")
+              return json.loads(res.stdout)
+
+          def list_artifacts(query: str) -> list:
+              res = subprocess.run(["gh", "api", "--paginate", "--slurp", query], capture_output=True, text=True)
+              if res.returncode != 0 or not res.stdout.strip():
+                  raise RuntimeError(f"gh api list rc={res.returncode}")
+              pages = json.loads(res.stdout)
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  raise RuntimeError("unexpected artifact listing payload shape")
+              items = []
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("artifacts", []), list):
+                      raise RuntimeError("malformed artifact listing page")
+                  items.extend(page.get("artifacts", []))
+              return items
+
+          def download_zip(aid: int) -> bytes:
+              dl = subprocess.run(["gh", "api", f"repos/{repo}/actions/artifacts/{aid}/zip"], capture_output=True)
+              if dl.returncode != 0 or not dl.stdout:
+                  raise RuntimeError(f"gh api zip {aid} rc={dl.returncode}")
+              return dl.stdout
+
+          trusted_workflow_ids = resolve_trusted_workflow_ids()
+          try:
+              stats = reconcile_retained_artifacts(
+                  ledger=ledger,
+                  expected_repo=repo,
+                  current_run_id=run_id,
+                  default_branch=default_branch,
+                  fetch_run_fn=fetch_run,
+                  list_artifacts_fn=list_artifacts,
+                  download_zip_fn=download_zip,
+                  skip_artifact_name=os.environ["CURRENT_ARTIFACT_NAME"],
+                  trusted_workflow_ids=trusted_workflow_ids,
+              )
+          except RestoreDeferredError as exc:
+              defer_reconcile(str(exc))
+
+          adapter = DryRunProgressAdapter()
+          ledger.deliver_pending(adapter)
+          ledger.save(out_dir / "ledger.json")
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          (out_dir / "reconcile-meta.json").write_text(
+              json.dumps(
+                  {
+                      "mergedArtifactIds": stats["mergedArtifactIds"],
+                      "mergedLedgerIds": stats["mergedLedgerIds"],
+                  },
+                  indent=2,
+                  sort_keys=True,
+              )
+              + "\n",
+              encoding="utf-8",
+          )
+          preview_md = adapter.render_markdown_preview(current_event, ledger.state["workItems"])
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write("reconcile_ok=true\n")
+          print(
+              f"Published reconciled ledger with {len(ledger.state['events'])} total events "
+              f"({stats['mergedCount']} merged from {stats['trustedCount']} prior authenticated artifacts, "
+              f"rejected {stats['rejectedUntrusted']} unauthenticated/untrusted)."
+          )
+          PY
+
+      - name: Persist accumulated ledger artifact for subsequent runs
+        if: steps.reconcile.outputs.reconcile_ok == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: work-item-progress-ledger-${{ github.run_id }}-${{ github.run_attempt }}-${{ needs.capture-progress.outputs.capture_id }}
+          path: |
+            artifacts/reconciled-ledger/ledger.json
+            artifacts/reconciled-ledger/events.jsonl
+            artifacts/reconciled-ledger/reconcile-meta.json
+          if-no-files-found: error
+          retention-days: 90

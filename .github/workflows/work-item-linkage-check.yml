@@ -1,0 +1,83 @@
+name: Work-item linkage check (reusable)
+
+# Safe for untrusted pull_request events: contents:read only, zero secrets,
+# never publishes external updates, never blocks unlinked work while Jira is deferred.
+on:
+  workflow_call:
+    inputs:
+      require_link:
+        description: Fail when no work-item key or No-Work-Item exemption is present (keep false while Jira is deferred)
+        required: false
+        type: boolean
+        default: false
+      helper_ref:
+        description: Exact ref/SHA of InfrastructureProductWorks/.github helper scripts
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  check-linkage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout trusted org progress helper
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: InfrastructureProductWorks/.github
+          ref: ${{ inputs.helper_ref }}
+          path: .ipw-progress-helper
+          persist-credentials: false
+
+      - name: Evaluate work-item linkage (untrusted PR metadata only)
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          REQUIRE_LINK: ${{ inputs.require_link }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import extract_work_item_linkage
+
+          require_link = os.environ.get("REQUIRE_LINK", "false").lower() == "true"
+          result = extract_work_item_linkage(
+              pr_body=os.environ.get("PR_BODY", ""),
+              pr_title=os.environ.get("PR_TITLE", ""),
+              branch_name=os.environ.get("HEAD_BRANCH", ""),
+              allow_unlinked=not require_link,
+          )
+          summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          items = ", ".join(result["workItems"]) if result["workItems"] else "none"
+          link = result["linkage"]
+          lines = [
+              "### Work-Item Linkage Check",
+              "",
+              f"- **Linked work items:** `{items}`",
+              f"- **Resolution source:** `{link['source']}`",
+              f"- **External Jira sync:** disabled (deferred)",
+          ]
+          if link["exemptReason"]:
+              lines.append(f"- **Maintenance exemption:** `{link['exemptReason']}`")
+          if link["conflicts"]:
+              lines.append("- **Conflicts detected:** " + "; ".join(f"`{c}`" for c in link["conflicts"]))
+          if link["malformed"]:
+              lines.append("- **Malformed keys:** " + ", ".join(f"`{m}`" for m in link["malformed"]))
+          if link["warnings"]:
+              lines.append("- **Notes:** " + "; ".join(link["warnings"]))
+          summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          print(json.dumps(result, indent=2, sort_keys=True))
+
+          if link["malformed"]:
+              print("Malformed work-item reference(s) detected in PR trailer.", file=sys.stderr)
+              sys.exit(2)
+          if require_link and not result["workItems"] and link["source"] != "maintenance_exempt":
+              print("No work-item key or No-Work-Item maintenance exemption found.", file=sys.stderr)
+              sys.exit(1)
+          PY
