@@ -1040,8 +1040,12 @@ class ProgressLedger:
                 if max_merge_key[0] >= 0 and ver_key < max_merge_key:
                     return False
                 repo_latest = latest_merged_by_repo.get(env_rec["repository"])
-                if repo_latest is not None and dep_state != "rolled_back" and env_rec["commitSha"] != repo_latest[1]:
-                    return False
+                if repo_latest is not None and dep_state != "rolled_back":
+                    dep_wm = env_rec["watermarks"].get("deployment")
+                    if dep_wm is not None:
+                        dep_key = (int(dep_wm.get("ns", 0)), int(dep_wm.get("seq", 0)))
+                        if env_rec["commitSha"] != repo_latest[1] and dep_key < repo_latest[0]:
+                            return False
                 return True
 
             any_env_verified = any(_env_verified_for_current(e) for e in envs)

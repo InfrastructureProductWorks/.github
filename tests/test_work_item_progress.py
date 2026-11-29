@@ -1112,6 +1112,46 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertFalse(wi["readyForAcceptanceReview"])
         self.assertFalse(wi["workItemDone"])
 
+    def test_batched_descendant_deployment_covers_merged_pr_while_pre_merge_reverify_rejected(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-414 batched release coverage")
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            pr={"number": 10, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/10", "title": "IPW-414", "headBranch": "feat/ipw-414", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+        ))
+        # Post-merge batched release at descendant commit B (deployed & verified after merge A) satisfies readiness
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-414"]["readyForAcceptanceReview"])
+
+        # A second PR merging at 10:15 invalidates readiness even if the pre-merge dep-batch is re-verified at 10:20
+        commit_3 = "3" * 40
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:15:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=commit_3,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            pr={"number": 11, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/11", "title": "IPW-414 follow-up", "headBranch": "feat/ipw-414-2", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:20:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+        ))
+        self.assertFalse(ledger.state["workItems"]["IPW-414"]["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()
