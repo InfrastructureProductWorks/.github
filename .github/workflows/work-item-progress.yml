@@ -102,6 +102,7 @@ jobs:
           persist-credentials: false
 
       - name: Restore and losslessly reconcile retained progress ledger artifacts
+        id: restore
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
@@ -122,46 +123,73 @@ jobs:
           out_dir = Path("artifacts/work-item-progress")
           ledger = ProgressLedger()
 
+          def defer_restore(reason: str) -> None:
+              print(f"Deferring progress publication: {reason}", file=sys.stderr)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+                  fh.write("restore_ok=false\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(
+                          "### Work-Item Progress Automation Deferred\n\n"
+                          f"- **Reason:** {reason}\n"
+                          "- **Action:** Skipped event emission and retained ledger publication to avoid overwriting prior progress history with an empty or partial ledger.\n"
+                      )
+              sys.exit(0)
+
           # Determine current trusted workflow_id; fail closed if unavailable
           cur_res = subprocess.run(
               ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"],
               capture_output=True, text=True,
           )
-          current_workflow_id = None
-          if cur_res.returncode == 0 and cur_res.stdout.strip():
+          if cur_res.returncode != 0 or not cur_res.stdout.strip():
+              defer_restore(f"failed to query current workflow run {run_id} (rc={cur_res.returncode})")
+          try:
               cur_json = json.loads(cur_res.stdout)
-              if isinstance(cur_json.get("workflow_id"), int):
-                  current_workflow_id = cur_json["workflow_id"]
-              if not default_branch:
-                  default_branch = (cur_json.get("repository") or {}).get("default_branch") or None
+          except json.JSONDecodeError as exc:
+              defer_restore(f"invalid JSON from current workflow run {run_id}: {exc}")
+          if not isinstance(cur_json, dict) or not isinstance(cur_json.get("workflow_id"), int):
+              defer_restore(f"missing trusted integer workflow_id on current workflow run {run_id}")
+          current_workflow_id = cur_json["workflow_id"]
+          if not default_branch:
+              default_branch = (cur_json.get("repository") or {}).get("default_branch") or None
 
           seen_ids = set()
           candidates = []
-          if current_workflow_id is not None:
-              for query in (
-                  f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
-                  f"repos/{repo}/actions/artifacts?per_page=100",
-              ):
-                  res = subprocess.run(
-                      ["gh", "api", "--paginate", "--slurp", query],
-                      capture_output=True, text=True,
-                  )
-                  if res.returncode != 0 or not res.stdout.strip():
-                      continue
+          for query in (
+              f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
+              f"repos/{repo}/actions/artifacts?per_page=100",
+          ):
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", query],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_restore(f"failed to list repository artifacts via {query} (rc={res.returncode})")
+              try:
                   pages = json.loads(res.stdout)
-                  for page in (pages if isinstance(pages, list) else [pages]):
-                      for a in (page.get("artifacts", []) if isinstance(page, dict) else []):
-                          aid = a.get("id")
-                          aname = str(a.get("name", ""))
-                          if aid in seen_ids or a.get("expired", False):
-                              continue
-                          if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
-                              seen_ids.add(aid)
-                              candidates.append(a)
+              except json.JSONDecodeError as exc:
+                  defer_restore(f"invalid JSON listing repository artifacts via {query}: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_restore(f"unexpected artifact listing payload shape from {query}")
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("artifacts", []), list):
+                      defer_restore(f"malformed artifact listing page from {query}")
+                  for a in page.get("artifacts", []):
+                      if not isinstance(a, dict):
+                          continue
+                      aid = a.get("id")
+                      aname = str(a.get("name", ""))
+                      if aid in seen_ids or a.get("expired", False):
+                          continue
+                      if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
+                          seen_ids.add(aid)
+                          candidates.append(a)
 
           # Authenticate producing workflow runs newest-first so untrusted fork artifacts cannot crowd out trusted ones
           candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
-          run_cache: dict[int, dict | None] = {}
+          run_cache: dict[int, dict] = {}
           trusted_artifacts = []
           rejected_untrusted = 0
           for art in candidates:
@@ -184,7 +212,15 @@ jobs:
                       ["gh", "api", f"repos/{repo}/actions/runs/{wr_id}"],
                       capture_output=True, text=True,
                   )
-                  run_cache[wr_id] = json.loads(r_res.stdout) if (r_res.returncode == 0 and r_res.stdout.strip()) else None
+                  if r_res.returncode != 0 or not r_res.stdout.strip():
+                      defer_restore(f"failed to query producing workflow run {wr_id} for artifact {art.get('id')} (rc={r_res.returncode})")
+                  try:
+                      r_json = json.loads(r_res.stdout)
+                  except json.JSONDecodeError as exc:
+                      defer_restore(f"invalid JSON from producing workflow run {wr_id}: {exc}")
+                  if not isinstance(r_json, dict):
+                      defer_restore(f"unexpected payload from producing workflow run {wr_id}")
+                  run_cache[wr_id] = r_json
               if not is_trusted_artifact_provenance(
                   artifact=art,
                   producing_run=run_cache[wr_id],
@@ -204,26 +240,35 @@ jobs:
                   capture_output=True,
               )
               if dl.returncode != 0 or not dl.stdout:
-                  continue
+                  defer_restore(f"failed to download trusted artifact {art['id']} ({art.get('name')}) (rc={dl.returncode})")
               try:
                   with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
-                      if "ledger.json" in zf.namelist():
+                      names = zf.namelist()
+                      if "ledger.json" in names:
                           data = json.loads(zf.read("ledger.json").decode("utf-8"))
+                          if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+                              defer_restore(f"malformed ledger.json in trusted artifact {art['id']}")
                           scoped = [
-                              ev for ev in data.get("events", [])
+                              ev for ev in data["events"]
                               if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == repo.lower()
                           ]
                           merged_count += ledger.merge_events(scoped)
-                      elif "event.json" in zf.namelist():
+                      elif "event.json" in names:
                           ev = json.loads(zf.read("event.json").decode("utf-8"))
-                          if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == repo.lower():
+                          if not isinstance(ev, dict):
+                              defer_restore(f"malformed event.json in trusted artifact {art['id']}")
+                          if str(ev.get("repository", "")).lower() == repo.lower():
                               merged_count += ledger.merge_events([ev])
-              except Exception:
-                  continue
+                      else:
+                          defer_restore(f"trusted artifact {art['id']} contained neither ledger.json nor event.json")
+              except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+                  defer_restore(f"failed to parse trusted artifact {art['id']}: {exc}")
           ledger.save(out_dir / "ledger.json")
           with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
               for ev in ledger.state["events"]:
                   fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write("restore_ok=true\n")
           print(
               f"Reconciled {merged_count} unique prior progress events from {len(trusted_artifacts)} "
               f"authenticated artifacts (rejected {rejected_untrusted} unauthenticated/untrusted)."
@@ -232,6 +277,7 @@ jobs:
 
       - name: Generate versioned progress event and dry-run Jira preview
         id: emit
+        if: steps.restore.outputs.restore_ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_EVENT_NAME: ${{ github.event_name }}
