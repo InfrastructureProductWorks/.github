@@ -952,7 +952,17 @@ class ProgressLedger:
             fh.write(json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n")
 
     def work_items_for_commit(self, repository: str, commit_sha: str) -> list[str]:
-        """Return previously linked work items associated with a repository commit SHA."""
+        """Return currently linked work items associated with a repository commit SHA."""
+        current: list[str] = []
+        matched_pr_slot = False
+        for wi, rec in self.state.get("workItems", {}).items():
+            for pr_slot in (rec.get("pullRequests") or {}).values():
+                if pr_slot.get("repository") == repository and pr_slot.get("commitSha") == commit_sha:
+                    matched_pr_slot = True
+                    if wi != "_UNLINKED_" and wi not in current:
+                        current.append(wi)
+        if matched_pr_slot:
+            return current
         found: list[str] = []
         for ev in self.state["events"]:
             if ev.get("repository") == repository and ev.get("commitSha") == commit_sha:
@@ -1025,6 +1035,18 @@ class ProgressLedger:
         stale_domains: list[str] = []
 
         target_items = event["workItems"] or ["_UNLINKED_"]
+        target_set = set(target_items)
+        detached_records: list[dict[str, Any]] = []
+        moved_pr_slot: dict[str, Any] | None = None
+        if event.get("pr") is not None and event["facts"].get("code") is not None:
+            pr_key = f"{event['repository']}#{event['pr']['number']}"
+            for other_wi, other_rec in self.state["workItems"].items():
+                if other_wi not in target_set and pr_key in other_rec["pullRequests"]:
+                    existing_slot = other_rec["pullRequests"].pop(pr_key)
+                    if moved_pr_slot is None:
+                        moved_pr_slot = deepcopy(existing_slot)
+                    detached_records.append(other_rec)
+
         for wi in target_items:
             record = self.state["workItems"].setdefault(
                 wi,
@@ -1047,6 +1069,8 @@ class ProgressLedger:
             # PR-scoped facts: code/review/validation bound to exact current PR commitSha
             if event.get("pr") is not None:
                 pr_key = f"{event['repository']}#{event['pr']['number']}"
+                if pr_key not in record["pullRequests"] and moved_pr_slot is not None:
+                    record["pullRequests"][pr_key] = deepcopy(moved_pr_slot)
                 pr_slot = record["pullRequests"].setdefault(
                     pr_key,
                     {
@@ -1260,87 +1284,94 @@ class ProgressLedger:
                 }
                 applied_domains.append(f"{wi}:acceptance={acc_val}")
 
-            prs = list(record["pullRequests"].values())
-            envs = list(record["environments"].values())
-            all_merged = bool(prs) and all(p["facts"]["code"] == "merged" for p in prs)
-            any_validation_failed = any(p["facts"]["validation"] == "failed" for p in prs)
+            self._recompute_work_item_readiness(record)
 
-            latest_merged_by_repo: dict[str, tuple[tuple[int, int], str]] = {}
-            max_merge_key: tuple[int, int] = (-1, -1)
-            for p in prs:
-                if p["facts"]["code"] == "merged":
-                    wm = p["watermarks"].get("code") or {}
-                    mkey = (int(wm.get("ns", 0)), int(wm.get("seq", 0)))
-                    if mkey > max_merge_key:
-                        max_merge_key = mkey
-                    r = p["repository"]
-                    prev = latest_merged_by_repo.get(r)
-                    if prev is None or mkey >= prev[0]:
-                        latest_merged_by_repo[r] = (mkey, p["commitSha"])
-
-            def _env_verified_for_current(env_rec: dict[str, Any]) -> bool:
-                dep_state = env_rec["facts"]["deployment"]
-                if dep_state not in (None, "succeeded", "rolled_back"):
-                    return False
-                if env_rec["facts"]["verification"] != "passed":
-                    return False
-                if env_rec.get("verifiedCommitSha") != env_rec["commitSha"]:
-                    return False
-                if env_rec.get("deploymentId") is not None and env_rec.get("verifiedDeploymentId") != env_rec.get("deploymentId"):
-                    return False
-                art = env_rec.get("artifact")
-                if isinstance(art, dict) and env_rec.get("verifiedArtifactDigest") != art["digest"]:
-                    return False
-                ver_wm = env_rec["watermarks"].get("verification") or {}
-                ver_key = (int(ver_wm.get("ns", 0)), int(ver_wm.get("seq", 0)))
-                repo_latest = latest_merged_by_repo.get(env_rec["repository"])
-                if repo_latest is not None:
-                    if ver_key < repo_latest[0]:
-                        return False
-                    if dep_state != "rolled_back":
-                        if env_rec["commitSha"] != repo_latest[1] and repo_latest[1] not in env_rec.get("coveredCommits", []):
-                            return False
-                elif max_merge_key[0] >= 0 and ver_key < max_merge_key:
-                    return False
-                return True
-
-            verified_repos = {e["repository"] for e in envs if _env_verified_for_current(e)}
-            all_linked_repos_verified = bool(latest_merged_by_repo) and set(latest_merged_by_repo.keys()).issubset(verified_repos)
-            any_env_unhealthy_or_pending = any(
-                e["facts"]["deployment"] in ("in_progress", "failed")
-                or e["facts"]["verification"] == "failed"
-                or (e["facts"]["deployment"] == "succeeded" and not _env_verified_for_current(e))
-                for e in envs
-            )
-            max_ver_key = max(
-                (
-                    (
-                        int((e["watermarks"].get("verification") or {}).get("ns", 0)),
-                        int((e["watermarks"].get("verification") or {}).get("seq", 0)),
-                    )
-                    for e in envs
-                    if _env_verified_for_current(e)
-                ),
-                default=(-1, -1),
-            )
-            acc = record["acceptance"]
-            acc_valid_for_current = False
-            if acc["status"] == "accepted" and acc.get("eventTime"):
-                acc_key = (_parse_utc_ns(acc["eventTime"]), int(acc.get("sequence", 0)))
-                acc_valid_for_current = acc_key >= max_merge_key and acc_key >= max_ver_key
-
-            record["allLinkedPRsMerged"] = all_merged
-            record["readyForAcceptanceReview"] = (
-                all_merged
-                and not any_validation_failed
-                and all_linked_repos_verified
-                and not any_env_unhealthy_or_pending
-            )
-            record["workItemDone"] = (
-                record["readyForAcceptanceReview"] and acc_valid_for_current
-            )
+        for detached_rec in detached_records:
+            self._recompute_work_item_readiness(detached_rec)
 
         return applied_domains, stale_domains
+
+    @staticmethod
+    def _recompute_work_item_readiness(record: dict[str, Any]) -> None:
+        prs = list(record["pullRequests"].values())
+        envs = list(record["environments"].values())
+        all_merged = bool(prs) and all(p["facts"]["code"] == "merged" for p in prs)
+        any_validation_failed = any(p["facts"]["validation"] == "failed" for p in prs)
+
+        latest_merged_by_repo: dict[str, tuple[tuple[int, int], str]] = {}
+        max_merge_key: tuple[int, int] = (-1, -1)
+        for p in prs:
+            if p["facts"]["code"] == "merged":
+                wm = p["watermarks"].get("code") or {}
+                mkey = (int(wm.get("ns", 0)), int(wm.get("seq", 0)))
+                if mkey > max_merge_key:
+                    max_merge_key = mkey
+                r = p["repository"]
+                prev = latest_merged_by_repo.get(r)
+                if prev is None or mkey >= prev[0]:
+                    latest_merged_by_repo[r] = (mkey, p["commitSha"])
+
+        def _env_verified_for_current(env_rec: dict[str, Any]) -> bool:
+            dep_state = env_rec["facts"]["deployment"]
+            if dep_state not in (None, "succeeded", "rolled_back"):
+                return False
+            if env_rec["facts"]["verification"] != "passed":
+                return False
+            if env_rec.get("verifiedCommitSha") != env_rec["commitSha"]:
+                return False
+            if env_rec.get("deploymentId") is not None and env_rec.get("verifiedDeploymentId") != env_rec.get("deploymentId"):
+                return False
+            art = env_rec.get("artifact")
+            if isinstance(art, dict) and env_rec.get("verifiedArtifactDigest") != art["digest"]:
+                return False
+            ver_wm = env_rec["watermarks"].get("verification") or {}
+            ver_key = (int(ver_wm.get("ns", 0)), int(ver_wm.get("seq", 0)))
+            repo_latest = latest_merged_by_repo.get(env_rec["repository"])
+            if repo_latest is not None:
+                if ver_key < repo_latest[0]:
+                    return False
+                if dep_state != "rolled_back":
+                    if env_rec["commitSha"] != repo_latest[1] and repo_latest[1] not in env_rec.get("coveredCommits", []):
+                        return False
+            elif max_merge_key[0] >= 0 and ver_key < max_merge_key:
+                return False
+            return True
+
+        verified_repos = {e["repository"] for e in envs if _env_verified_for_current(e)}
+        all_linked_repos_verified = bool(latest_merged_by_repo) and set(latest_merged_by_repo.keys()).issubset(verified_repos)
+        any_env_unhealthy_or_pending = any(
+            e["facts"]["deployment"] in ("in_progress", "failed")
+            or e["facts"]["verification"] == "failed"
+            or (e["facts"]["deployment"] == "succeeded" and not _env_verified_for_current(e))
+            for e in envs
+        )
+        max_ver_key = max(
+            (
+                (
+                    int((e["watermarks"].get("verification") or {}).get("ns", 0)),
+                    int((e["watermarks"].get("verification") or {}).get("seq", 0)),
+                )
+                for e in envs
+                if _env_verified_for_current(e)
+            ),
+            default=(-1, -1),
+        )
+        acc = record["acceptance"]
+        acc_valid_for_current = False
+        if acc["status"] == "accepted" and acc.get("eventTime"):
+            acc_key = (_parse_utc_ns(acc["eventTime"]), int(acc.get("sequence", 0)))
+            acc_valid_for_current = acc_key >= max_merge_key and acc_key >= max_ver_key
+
+        record["allLinkedPRsMerged"] = all_merged
+        record["readyForAcceptanceReview"] = (
+            all_merged
+            and not any_validation_failed
+            and all_linked_repos_verified
+            and not any_env_unhealthy_or_pending
+        )
+        record["workItemDone"] = (
+            record["readyForAcceptanceReview"] and acc_valid_for_current
+        )
 
     def _rebuild_work_items(self) -> dict[str, tuple[list[str], list[str]]]:
         """Deterministically reconstruct all work-item state in canonical source-event order."""

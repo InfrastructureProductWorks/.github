@@ -1664,6 +1664,64 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(env_slot["facts"]["deployment"], "succeeded")
         self.assertEqual(env_slot["facts"]["verification"], "passed")
 
+    def test_relinking_pr_detaches_obsolete_work_item_and_recomputes_readiness(self) -> None:
+        ledger = ProgressLedger()
+        aa = extract_work_item_linkage(pr_body="Work-Item: AA-1")
+        bb = extract_work_item_linkage(pr_body="Work-Item: BB-1")
+        pr1 = {
+            "number": 101, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/101",
+            "title": "PR 101", "headBranch": "feat/pr-101", "baseBranch": "main",
+            "mergeStrategy": None, "state": "open",
+        }
+        pr2 = {
+            "number": 102, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/102",
+            "title": "PR 102", "headBranch": "feat/pr-102", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        # AA-1 starts with merged PR 102 plus open PR 101 (mis-linked)
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr2,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="pr_opened", event_time="2026-11-29T10:01:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr1,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="checks_passed", event_time="2026-11-29T10:02:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr1,
+        ))
+        self.assertFalse(ledger.state["workItems"]["AA-1"]["allLinkedPRsMerged"])
+
+        # PR 101 trailer corrected from AA-1 -> BB-1, then PR 101 merges under BB-1
+        ledger.ingest(build_progress_event(
+            event_type="pr_opened", event_time="2026-11-29T10:05:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True, pr=pr1,
+        ))
+        self.assertNotIn(f"{SYNTHETIC_REPO}#101", ledger.state["workItems"]["AA-1"]["pullRequests"])
+        self.assertTrue(ledger.state["workItems"]["AA-1"]["allLinkedPRsMerged"])
+        # BB-1 inherits PR 101's passing checks on commit 2 without losing prior validation state
+        self.assertEqual(
+            ledger.state["workItems"]["BB-1"]["pullRequests"][f"{SYNTHETIC_REPO}#101"]["facts"]["validation"],
+            "passed",
+        )
+        self.assertEqual(ledger.work_items_for_commit(SYNTHETIC_REPO, SYNTHETIC_COMMIT_2), ["BB-1"])
+
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:06:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True,
+            pr={**pr1, "mergeStrategy": "merge", "state": "merged"},
+        ))
+        self.assertTrue(ledger.state["workItems"]["BB-1"]["allLinkedPRsMerged"])
+        self.assertNotIn(f"{SYNTHETIC_REPO}#101", ledger.state["workItems"]["AA-1"]["pullRequests"])
+        # All 5 immutable historical events remain retained in the audit log
+        self.assertEqual(len(ledger.state["events"]), 5)
+
 
 if __name__ == "__main__":
     unittest.main()
