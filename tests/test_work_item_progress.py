@@ -1591,8 +1591,8 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(pr_slot["commitSha"], SYNTHETIC_COMMIT_1)
         self.assertEqual(pr_slot["facts"]["validation"], "failed")
         self.assertEqual(pr_slot["facts"]["review"], "approved")
-        self.assertEqual(r1["staleDomains"], [])
-        self.assertEqual(r2["staleDomains"], [])
+        self.assertEqual(r1["staleIgnored"], [])
+        self.assertEqual(r2["staleIgnored"], [])
 
         # Dual invocation within the same run_id=7777: invocation 2 skips ONLY its own artifact name and merges invocation 1
         def make_zip(files: dict[str, bytes]) -> bytes:
