@@ -2084,6 +2084,138 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertIn("dep-A", env_slot["supersededDeploymentIds"])
         self.assertFalse(wi["readyForAcceptanceReview"])
 
+    def test_replacement_deployment_invalidates_prior_environment_occupant(self) -> None:
+        ledger = ProgressLedger()
+        aa = extract_work_item_linkage(pr_body="Work-Item: AA-30")
+        bb = extract_work_item_linkage(pr_body="Work-Item: BB-30")
+        cc = extract_work_item_linkage(pr_body="Work-Item: CC-30")
+        commit_3 = "c" * 40
+        pr_a = {
+            "number": 801, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/801",
+            "title": "PR A", "headBranch": "feat/a", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        pr_b = {
+            "number": 802, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/802",
+            "title": "PR B", "headBranch": "feat/b", "baseBranch": "release/hotfix",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        pr_c = {
+            "number": 803, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/803",
+            "title": "PR C", "headBranch": "feat/c", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        # AA-30 merges, deploys, and verifies A on test-staging -> ready
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_a,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:02:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:03:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["AA-30"]["readyForAcceptanceReview"])
+
+        # BB-30 deploys and verifies divergent commit B (coveredCommits=[B]) to the same test-staging -> AA-30 MUST lose readiness!
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:04:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True, pr=pr_b,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=5,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_2]},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=6,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=bb["workItems"], linkage=bb["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_2]},
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["BB-30"]["readyForAcceptanceReview"])
+        self.assertFalse(ledger.state["workItems"]["AA-30"]["readyForAcceptanceReview"])
+        aa_env = ledger.state["workItems"]["AA-30"]["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(aa_env["commitSha"], SYNTHETIC_COMMIT_2)
+        self.assertEqual(aa_env["deploymentId"], "dep-B")
+        self.assertIn("dep-A", aa_env["supersededDeploymentIds"])
+
+        # Late stale verification for dep-A must NOT resurrect AA-30 or overwrite BB-30
+        late = ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:07:00Z", sequence=7,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+        ))
+        self.assertEqual(late["status"], "stale_ignored_for_state")
+        self.assertFalse(ledger.state["workItems"]["AA-30"]["readyForAcceptanceReview"])
+        self.assertTrue(ledger.state["workItems"]["BB-30"]["readyForAcceptanceReview"])
+
+        # Descendant deployment C covering [A, B, C] restores readiness for AA-30 alongside BB-30 and CC-30
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:08:00Z", sequence=8,
+                repository=SYNTHETIC_REPO, commit_sha=commit_3,
+                work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True, pr=pr_c,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:09:00Z", sequence=9,
+                repository=SYNTHETIC_REPO, commit_sha=commit_3,
+                work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True,
+                environment={
+                    "name": "test-staging",
+                    "deploymentId": "dep-C",
+                    "url": None,
+                    "coveredCommits": [SYNTHETIC_COMMIT_1, SYNTHETIC_COMMIT_2, commit_3],
+                },
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:10:00Z", sequence=10,
+                repository=SYNTHETIC_REPO, commit_sha=commit_3,
+                work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True,
+                environment={
+                    "name": "test-staging",
+                    "deploymentId": "dep-C",
+                    "url": None,
+                    "coveredCommits": [SYNTHETIC_COMMIT_1, SYNTHETIC_COMMIT_2, commit_3],
+                },
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["AA-30"]["readyForAcceptanceReview"])
+        self.assertTrue(ledger.state["workItems"]["BB-30"]["readyForAcceptanceReview"])
+        self.assertTrue(ledger.state["workItems"]["CC-30"]["readyForAcceptanceReview"])
+
+        # Verification-only divergent replacement by an unlinked hotfix (commit D) invalidates all prior occupants
+        commit_4 = "d" * 40
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:15:00Z", sequence=11,
+            repository=SYNTHETIC_REPO, commit_sha=commit_4,
+            work_items=[],
+            linkage={"source": "exempt_label", "exemptReason": "emergency-hotfix", "warnings": [], "conflicts": [], "malformed": []},
+            synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-D", "url": None, "coveredCommits": [commit_4]},
+        ))
+        self.assertFalse(ledger.state["workItems"]["AA-30"]["readyForAcceptanceReview"])
+        self.assertFalse(ledger.state["workItems"]["BB-30"]["readyForAcceptanceReview"])
+        self.assertFalse(ledger.state["workItems"]["CC-30"]["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()
