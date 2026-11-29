@@ -259,7 +259,10 @@ jobs:
               pr_body = pr_data.get("body") or ""
               head_branch = (pr_data.get("head") or {}).get("ref") or ""
               base_branch = (pr_data.get("base") or {}).get("ref") or "main"
-              commit_sha = (pr_data.get("head") or {}).get("sha") or sha
+              if ev_name == "pull_request_review":
+                  commit_sha = (payload.get("review") or {}).get("commit_id") or (pr_data.get("head") or {}).get("sha") or sha
+              else:
+                  commit_sha = (pr_data.get("head") or {}).get("sha") or sha
               pr_url = pr_data.get("html_url") or f"https://github.com/{repo}/pull/{pr_data['number']}"
               evidence_links.append(pr_url)
               merged = bool(pr_data.get("merged", False))
@@ -442,19 +445,19 @@ jobs:
                   "sourceRevision": commit_sha,
               }
 
-          # Normalize deterministic source timestamp; fall back to commit committer date before wall clock
+          # Normalize deterministic source timestamp; use immutable workflow run created_at for
+          # manual/verification/rollback/acceptance events instead of older commit committer dates.
           if not source_event_time:
-              c_res = subprocess.run(["gh", "api", f"repos/{repo}/commits/{commit_sha}"], capture_output=True, text=True)
-              if c_res.returncode == 0:
-                  c_json = json.loads(c_res.stdout)
-                  source_event_time = (c_json.get("commit") or {}).get("committer", {}).get("date") or ""
-                  c_msg = (c_json.get("commit") or {}).get("message") or ""
-                  if c_msg and c_msg not in commit_msgs:
-                      commit_msgs.append(c_msg)
-          if source_event_time:
-              event_time_utc = normalize_utc_timestamp(source_event_time)
-          else:
-              event_time_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+              run_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{os.environ['GH_RUN_ID']}"],
+                  capture_output=True, text=True,
+              )
+              if run_res.returncode == 0 and run_res.stdout.strip():
+                  run_json = json.loads(run_res.stdout)
+                  source_event_time = run_json.get("created_at") or ""
+          if not source_event_time:
+              _skip("Deterministic source event timestamp unavailable; supply inputs.event_time explicitly.")
+          event_time_utc = normalize_utc_timestamp(source_event_time)
 
           # Resolve linkage: explicit input -> PR payload -> restored ledger -> associated PR/commit API
           explicit_items = [
