@@ -1270,11 +1270,29 @@ class ProgressLedger:
                         stale_domains.append(f"{wi}:{env_key}:verification-revision-mismatch")
                     else:
                         if env_slot["facts"]["deployment"] is None:
-                            env_slot["commitSha"] = event["commitSha"]
-                            if ev_dep_id is not None:
+                            ver_candidate_changed = (
+                                env_slot["commitSha"] != event["commitSha"]
+                                or (ev_dep_id is not None and current_dep_id is not None and ev_dep_id != current_dep_id)
+                                or (ev_art_digest is not None and current_art_digest is not None and ev_art_digest != current_art_digest)
+                            )
+                            if ver_candidate_changed:
+                                if (
+                                    current_dep_id is not None
+                                    and current_dep_id != ev_dep_id
+                                    and current_dep_id not in env_slot["supersededDeploymentIds"]
+                                ):
+                                    env_slot["supersededDeploymentIds"].append(current_dep_id)
+                                env_slot["coveredCommits"] = []
                                 env_slot["deploymentId"] = ev_dep_id
-                            if ev_art is not None:
-                                env_slot["artifact"] = deepcopy(ev_art)
+                                env_slot["artifact"] = deepcopy(ev_art) if ev_art is not None else None
+                                current_dep_id = ev_dep_id
+                                current_art_digest = ev_art_digest
+                            else:
+                                if ev_dep_id is not None:
+                                    env_slot["deploymentId"] = ev_dep_id
+                                if ev_art is not None:
+                                    env_slot["artifact"] = deepcopy(ev_art)
+                            env_slot["commitSha"] = event["commitSha"]
                         for csha in ev_covered:
                             if csha not in env_slot["coveredCommits"]:
                                 env_slot["coveredCommits"].append(csha)

@@ -2039,6 +2039,51 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertNotIn(f"{SYNTHETIC_REPO}#601", ledger.state["workItems"]["AA-20"]["pullRequests"])
         self.assertIn(f"{SYNTHETIC_REPO}#601", ledger.state["workItems"]["BB-20"]["pullRequests"])
 
+    def test_verification_only_candidate_change_resets_stale_coverage(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_body="Work-Item: IPW-420")
+        pr_a = {
+            "number": 701, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/701",
+            "title": "PR A", "headBranch": "feat/a", "baseBranch": "release/1",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        pr_b = {
+            "number": 702, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/702",
+            "title": "PR B", "headBranch": "feat/b", "baseBranch": "release/2",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_a,
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:02:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+            ),
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:05:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_b,
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:07:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_2]},
+            ),
+        ):
+            ledger.ingest(ev)
+        wi = ledger.state["workItems"]["IPW-420"]
+        env_slot = wi["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env_slot["coveredCommits"], [SYNTHETIC_COMMIT_2])
+        self.assertEqual(env_slot["deploymentId"], "dep-B")
+        self.assertIn("dep-A", env_slot["supersededDeploymentIds"])
+        self.assertFalse(wi["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()
