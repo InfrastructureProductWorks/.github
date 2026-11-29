@@ -1927,6 +1927,78 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(rep["status"], "applied")
         self.assertTrue(l2.state["workItems"]["CC-10"]["readyForAcceptanceReview"])
 
+    def test_acceptance_bound_to_current_revision_and_deployment(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_body="Work-Item: IPW-419")
+        pr_a = {
+            "number": 501, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/501",
+            "title": "PR A", "headBranch": "feat/a", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        pr_b = {
+            "number": 502, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/502",
+            "title": "PR B", "headBranch": "feat/b", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_a,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:02:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:03:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-A", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1]},
+            ),
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:10:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_b,
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:12:00Z", sequence=5,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1, SYNTHETIC_COMMIT_2]},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:13:00Z", sequence=6,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-B", "url": None, "coveredCommits": [SYNTHETIC_COMMIT_1, SYNTHETIC_COMMIT_2]},
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["IPW-419"]["readyForAcceptanceReview"])
+
+        # Acceptance recorded AFTER B's verification but targeting older commit A / superseded dep-A MUST NOT complete B!
+        ledger.ingest(build_progress_event(
+            event_type="acceptance_recorded", event_time="2026-11-29T10:20:00Z", sequence=7,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-A", "url": None},
+            acceptance_outcome="accepted",
+        ))
+        self.assertFalse(ledger.state["workItems"]["IPW-419"]["workItemDone"])
+
+        # Acceptance explicitly targeting current verified commit B / dep-B completes the work item!
+        ledger.ingest(build_progress_event(
+            event_type="acceptance_recorded", event_time="2026-11-29T10:25:00Z", sequence=8,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-B", "url": None},
+            acceptance_outcome="accepted",
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-419"]["workItemDone"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1284,11 +1284,19 @@ class ProgressLedger:
 
             acc_val = event["facts"].get("acceptance")
             if acc_val is not None:
+                acc_env = event.get("environment") or {}
+                acc_art = event.get("artifact")
                 record["acceptance"] = {
                     "status": acc_val,
                     "eventId": event_id,
                     "eventTime": event["eventTime"],
                     "sequence": seq,
+                    "repository": event["repository"],
+                    "commitSha": event["commitSha"],
+                    "environment": acc_env.get("name") if isinstance(acc_env, dict) else None,
+                    "deploymentId": acc_env.get("deploymentId") if isinstance(acc_env, dict) else None,
+                    "artifactDigest": acc_art["digest"] if isinstance(acc_art, dict) else None,
+                    "coveredCommits": list(acc_env.get("coveredCommits") or []) if isinstance(acc_env, dict) else [],
                 }
                 applied_domains.append(f"{wi}:acceptance={acc_val}")
 
@@ -1366,7 +1374,52 @@ class ProgressLedger:
         acc_valid_for_current = False
         if acc["status"] == "accepted" and acc.get("eventTime"):
             acc_key = (_parse_utc_ns(acc["eventTime"]), int(acc.get("sequence", 0)))
-            acc_valid_for_current = acc_key >= max_merge_key and acc_key >= max_ver_key
+            time_ok = acc_key >= max_merge_key and acc_key >= max_ver_key
+            target_ok = True
+            acc_repo = acc.get("repository")
+            acc_commit = acc.get("commitSha")
+            acc_env_name = acc.get("environment")
+            acc_dep_id = acc.get("deploymentId")
+            acc_art_digest = acc.get("artifactDigest")
+            acc_covered = list(acc.get("coveredCommits") or [])
+
+            if acc_env_name and acc_repo:
+                env_rec = record["environments"].get(f"{acc_repo}:{acc_env_name}")
+                if env_rec is None or not _env_self_verified(env_rec):
+                    target_ok = False
+                else:
+                    if acc_commit and env_rec["commitSha"] != acc_commit:
+                        target_ok = False
+                    if acc_dep_id is not None and (
+                        env_rec.get("deploymentId") != acc_dep_id
+                        or acc_dep_id in env_rec.get("supersededDeploymentIds", [])
+                    ):
+                        target_ok = False
+                    env_art = env_rec.get("artifact")
+                    if acc_art_digest is not None and isinstance(env_art, dict) and env_art["digest"] != acc_art_digest:
+                        target_ok = False
+            elif acc_dep_id is not None:
+                if any(acc_dep_id in e.get("supersededDeploymentIds", []) for e in envs):
+                    target_ok = False
+                elif envs and not any(
+                    _env_self_verified(e) and e.get("deploymentId") == acc_dep_id for e in envs
+                ):
+                    target_ok = False
+
+            if target_ok and acc_repo and acc_repo in all_merged_by_repo and acc_commit:
+                latest_mkey, latest_msha = max(all_merged_by_repo[acc_repo], key=lambda item: item[0])
+                repo_envs = [e for e in envs if e["repository"] == acc_repo]
+                if (
+                    acc_commit != latest_msha
+                    and latest_msha not in acc_covered
+                    and not any(
+                        _env_covers_merge(e, latest_mkey, latest_msha) and e["commitSha"] == acc_commit
+                        for e in repo_envs
+                    )
+                ):
+                    target_ok = False
+
+            acc_valid_for_current = time_ok and target_ok
 
         record["allLinkedPRsMerged"] = all_merged
         record["readyForAcceptanceReview"] = (
