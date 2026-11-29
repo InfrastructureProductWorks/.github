@@ -1,0 +1,523 @@
+#!/usr/bin/env python3
+"""Comprehensive tests and deterministic 6-stage synthetic demonstration for IPW work-item progress automation."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from jira_progress_adapter import (  # noqa: E402
+    DryRunProgressAdapter,
+    JiraDeliveryDisabledError,
+    MockJiraPreviewAdapter,
+    assert_external_jira_disabled,
+)
+from work_item_progress import (  # noqa: E402
+    ProgressError,
+    ProgressLedger,
+    SCHEMA_VERSION,
+    UnauthorizedPublishError,
+    assert_trusted_publish_context,
+    build_progress_event,
+    carry_linkage_from_pr_or_commit,
+    extract_work_item_linkage,
+)
+
+
+SYNTHETIC_REPO = "example-org/example-service"
+SYNTHETIC_COMMIT_1 = "1111111111111111111111111111111111111111"
+SYNTHETIC_COMMIT_2 = "2222222222222222222222222222222222222222"
+SYNTHETIC_PRIOR_DIGEST = "sha256:" + "a" * 64
+SYNTHETIC_NEW_DIGEST = "sha256:" + "b" * 64
+
+
+def run_synthetic_six_stage_demo() -> tuple[dict, str]:
+    """Run the deterministic 6-stage synthetic lifecycle for illustrative key IPW-9001.
+
+    Stages:
+      1. PR creation (draft -> ready)
+      2. Review (changes requested -> approved) & validation (checks passed)
+      3. Squash merge preserving linkage into release/deployment
+      4. Staging deployment (test-staging, exact commit + artifact digest)
+      5. Hosted staging verification (passed)
+      6. Failure on candidate + rollback to retained prior artifact + verification
+    """
+    ledger = ProgressLedger()
+    adapter = DryRunProgressAdapter()
+    previews: list[str] = [
+        "# Synthetic Work-Item Progress Demonstration (No Live Jira)",
+        "",
+        "> **SYNTHETIC EXAMPLE ONLY.** `IPW-9001` is an illustrative key; external Jira synchronization is disabled.",
+        "",
+    ]
+
+    linked = extract_work_item_linkage(
+        pr_body="## Summary\nAdd staging health contract.\n\nWork-Item: IPW-9001\n",
+        pr_title="feat(staging): IPW-9001 add staging health contract",
+        branch_name="feat/ipw-9001-staging-health",
+    )
+    pr_base = {
+        "number": 42,
+        "url": f"https://github.com/{SYNTHETIC_REPO}/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": None,
+        "state": "draft",
+    }
+
+    # Stage 1: PR creation (draft -> ready)
+    ev1 = build_progress_event(
+        event_type="pr_drafted",
+        event_time="2026-11-29T10:00:00Z",
+        sequence=1,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_1,
+        work_items=linked["workItems"],
+        linkage=linked["linkage"],
+        synthetic=True,
+        pr=pr_base,
+        evidence_links=[pr_base["url"]],
+        summary="Draft PR opened for synthetic work item IPW-9001.",
+    )
+    # Stage 2: Review & validation
+    ev2 = build_progress_event(
+        event_type="review_changes_requested",
+        event_time="2026-11-29T10:05:00Z",
+        sequence=2,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_1,
+        work_items=linked["workItems"],
+        linkage=linked["linkage"],
+        synthetic=True,
+        pr={**pr_base, "state": "open"},
+        evidence_links=[pr_base["url"]],
+        summary="Reviewer requested stricter rollback verification.",
+    )
+    ev3 = build_progress_event(
+        event_type="checks_passed",
+        event_time="2026-11-29T10:15:00Z",
+        sequence=3,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=linked["workItems"],
+        linkage=linked["linkage"],
+        synthetic=True,
+        pr={**pr_base, "state": "open"},
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/actions/runs/90001"],
+        summary="Required CI checks passed on updated commit.",
+    )
+    ev4 = build_progress_event(
+        event_type="review_approved",
+        event_time="2026-11-29T10:18:00Z",
+        sequence=4,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=linked["workItems"],
+        linkage=linked["linkage"],
+        synthetic=True,
+        pr={**pr_base, "state": "open"},
+        evidence_links=[pr_base["url"]],
+        summary="Code review approved on verified commit.",
+    )
+    # Stage 3: Squash merge carrying linkage automatically into release/deployment
+    ev5 = build_progress_event(
+        event_type="pr_merged",
+        event_time="2026-11-29T10:20:00Z",
+        sequence=5,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=linked["workItems"],
+        linkage=linked["linkage"],
+        synthetic=True,
+        pr={**pr_base, "state": "merged", "mergeStrategy": "squash"},
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/commit/{SYNTHETIC_COMMIT_2}"],
+        summary="Squash-merged to main; work-item linkage carried forward automatically.",
+    )
+    carried = carry_linkage_from_pr_or_commit(
+        merge_commit_message="feat(staging): IPW-9001 add staging health contract (#42)"
+    )
+    # Stage 4: Staging deployment
+    ev6 = build_progress_event(
+        event_type="deployment_succeeded",
+        event_time="2026-11-29T10:25:00Z",
+        sequence=6,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=carried["workItems"],
+        linkage=carried["linkage"],
+        synthetic=True,
+        environment={"name": "test-staging", "deploymentId": "dep-synth-101", "url": "https://staging.example.invalid"},
+        artifact={
+            "name": "example-service-oci",
+            "digest": SYNTHETIC_NEW_DIGEST,
+            "priorDigest": SYNTHETIC_PRIOR_DIGEST,
+            "sourceRevision": SYNTHETIC_COMMIT_2,
+        },
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/actions/runs/90002"],
+        summary="Deployed immutable tested artifact to test-staging.",
+    )
+    # Stage 5: Hosted staging verification
+    ev7 = build_progress_event(
+        event_type="hosted_verification_passed",
+        event_time="2026-11-29T10:30:00Z",
+        sequence=7,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=carried["workItems"],
+        linkage=carried["linkage"],
+        synthetic=True,
+        environment={"name": "test-staging", "deploymentId": "dep-synth-101", "url": "https://staging.example.invalid"},
+        artifact={
+            "name": "example-service-oci",
+            "digest": SYNTHETIC_NEW_DIGEST,
+            "priorDigest": SYNTHETIC_PRIOR_DIGEST,
+            "sourceRevision": SYNTHETIC_COMMIT_2,
+        },
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/actions/runs/90003"],
+        summary="Hosted staging synthetic journey, restart, and isolation checks passed (workItemDone remains false until explicit acceptance).",
+    )
+    # Stage 6: Verification failure + rollback to retained prior artifact
+    ev8 = build_progress_event(
+        event_type="hosted_verification_failed",
+        event_time="2026-11-29T10:40:00Z",
+        sequence=8,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_2,
+        work_items=carried["workItems"],
+        linkage=carried["linkage"],
+        synthetic=True,
+        environment={"name": "test-staging", "deploymentId": "dep-synth-102", "url": "https://staging.example.invalid"},
+        artifact={
+            "name": "example-service-oci",
+            "digest": SYNTHETIC_NEW_DIGEST,
+            "priorDigest": SYNTHETIC_PRIOR_DIGEST,
+            "sourceRevision": SYNTHETIC_COMMIT_2,
+        },
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/actions/runs/90004"],
+        summary="Simulated synthetic staging probe detected regression; initiating rollback.",
+    )
+    ev9 = build_progress_event(
+        event_type="rollback_completed",
+        event_time="2026-11-29T10:45:00Z",
+        sequence=9,
+        repository=SYNTHETIC_REPO,
+        commit_sha=SYNTHETIC_COMMIT_1,
+        work_items=carried["workItems"],
+        linkage=carried["linkage"],
+        synthetic=True,
+        environment={"name": "test-staging", "deploymentId": "dep-synth-103", "url": "https://staging.example.invalid"},
+        artifact={
+            "name": "example-service-oci",
+            "digest": SYNTHETIC_PRIOR_DIGEST,
+            "priorDigest": SYNTHETIC_NEW_DIGEST,
+            "sourceRevision": SYNTHETIC_COMMIT_1,
+        },
+        evidence_links=[f"https://github.com/{SYNTHETIC_REPO}/actions/runs/90005"],
+        summary="Rolled back test-staging to retained prior verified artifact and re-verified health.",
+    )
+
+    for ev in (ev1, ev2, ev3, ev4, ev5, ev6, ev7, ev8, ev9):
+        ledger.ingest(ev)
+        deliveries = ledger.deliver_pending(adapter)
+        for d in deliveries:
+            previews.append(d["previewSummary"])
+            previews.append("---\n")
+
+    return ledger.state, "\n".join(previews)
+
+
+class WorkItemProgressTests(unittest.TestCase):
+    def test_linkage_precedence_conflicts_malformed_and_exemptions(self) -> None:
+        # Precedence: PR body trailer > PR title > branch name
+        res = extract_work_item_linkage(
+            pr_body="Work-Item: IPW-200, IPW-201\n",
+            pr_title="feat: IPW-150 title key",
+            branch_name="feat/ipw-100-branch-key",
+        )
+        self.assertEqual(res["workItems"], ["IPW-200", "IPW-201"])
+        self.assertEqual(res["linkage"]["source"], "pr_body_trailer")
+        self.assertEqual(len(res["linkage"]["conflicts"]), 2)
+
+        # Lowercase branch key extraction when title/body omit key
+        res_branch = extract_work_item_linkage(
+            pr_body="No trailer",
+            pr_title="Add staging workflow",
+            branch_name="feat/ipw-314-staging-env",
+        )
+        self.assertEqual(res_branch["workItems"], ["IPW-314"])
+        self.assertEqual(res_branch["linkage"]["source"], "branch_name")
+        self.assertEqual(res_branch["linkage"]["conflicts"], [])
+
+        # Malformed key detection in trailer
+        res_bad = extract_work_item_linkage(pr_body="Work-Item: ipw-0, BAD_\n")
+        self.assertEqual(res_bad["workItems"], [])
+        self.assertIn("ipw-0", res_bad["linkage"]["malformed"])
+        self.assertIn("BAD_", res_bad["linkage"]["malformed"])
+
+        # Maintenance exemption
+        res_exempt = extract_work_item_linkage(
+            pr_body="No-Work-Item: dependency pin bump\n",
+            branch_name="dependabot/pip/pyyaml-6.0.3",
+        )
+        self.assertEqual(res_exempt["workItems"], [])
+        self.assertEqual(res_exempt["linkage"]["source"], "maintenance_exempt")
+        self.assertEqual(res_exempt["linkage"]["exemptReason"], "dependency pin bump")
+
+        # Unlinked allowed while Jira is deferred (never invents a fake key or false-positives on SHA-256/UTF-8/TLS-1.3)
+        res_unlinked = extract_work_item_linkage(
+            pr_body="Regular PR verifying SHA-256, UTF-8, and TLS-1.3 handling",
+            pr_title="Improve SHA-256 and UTF-8 test reliability",
+            branch_name="fix/sha-256-utf-8-timeout",
+            allow_unlinked=True,
+        )
+        self.assertEqual(res_unlinked["workItems"], [])
+        self.assertEqual(res_unlinked["linkage"]["source"], "unlinked")
+
+    def test_six_stage_synthetic_lifecycle_and_never_auto_done(self) -> None:
+        state, preview_md = run_synthetic_six_stage_demo()
+        self.assertEqual(len(state["events"]), 9)
+        wi = state["workItems"]["IPW-9001"]
+        self.assertTrue(wi["allLinkedPRsMerged"])
+        self.assertTrue(wi["readyForAcceptanceReview"])
+        # Must NEVER auto-complete without explicit acceptance!
+        self.assertFalse(wi["workItemDone"])
+        self.assertEqual(wi["environments"][f"{SYNTHETIC_REPO}:test-staging"]["facts"]["deployment"], "rolled_back")
+        self.assertEqual(
+            wi["environments"][f"{SYNTHETIC_REPO}:test-staging"]["artifact"]["digest"],
+            SYNTHETIC_PRIOR_DIGEST,
+        )
+        self.assertIn("**[SYNTHETIC]**", preview_md)
+        self.assertIn("External Jira synchronization is **disabled (not configured)**", preview_md)
+
+    def test_duplicate_events_are_idempotent(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-401 test idempotency")
+        ev = build_progress_event(
+            event_type="pr_opened",
+            event_time="2026-11-29T10:00:00Z",
+            sequence=1,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 7,
+                "url": f"https://github.com/{SYNTHETIC_REPO}/pull/7",
+                "title": "IPW-401 test idempotency",
+                "headBranch": "feat/ipw-401",
+                "baseBranch": "main",
+                "mergeStrategy": None,
+                "state": "open",
+            },
+        )
+        r1 = ledger.ingest(ev)
+        r2 = ledger.ingest(ev)
+        self.assertEqual(r1["status"], "applied")
+        self.assertEqual(r2["status"], "duplicate_ignored")
+        self.assertEqual(len(ledger.state["events"]), 1)
+
+    def test_out_of_order_older_event_does_not_overwrite_newer_verified_state(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-402 ordering test")
+        ev_newer = build_progress_event(
+            event_type="hosted_verification_passed",
+            event_time="2026-11-29T11:00:00Z",
+            sequence=5,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-2", "url": None},
+        )
+        ev_older = build_progress_event(
+            event_type="hosted_verification_failed",
+            event_time="2026-11-29T10:50:00Z",
+            sequence=2,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+        )
+        ledger.ingest(ev_newer)
+        r_old = ledger.ingest(ev_older)
+        self.assertEqual(r_old["status"], "stale_ignored_for_state")
+        self.assertEqual(r_old["eventTime"], "2026-11-29T10:50:00Z")
+        env_state = ledger.state["workItems"]["IPW-402"]["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env_state["facts"]["verification"], "passed")
+        self.assertEqual(env_state["commitSha"], SYNTHETIC_COMMIT_2)
+
+    def test_retry_dead_letter_and_replay_preserve_original_event_time(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-403 retry test")
+        ev = build_progress_event(
+            event_type="deployment_succeeded",
+            event_time="2026-11-29T09:15:30Z",
+            sequence=1,
+            repository=SYNTHETIC_REPO,
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-9", "url": None},
+        )
+        ledger.ingest(ev)
+        flaky_adapter = MockJiraPreviewAdapter(fail_next_attempts=3)
+        # Three consecutive failures -> FAILED_RETRYABLE -> FAILED_RETRYABLE -> DEAD_LETTER (no exception raised!)
+        r1 = ledger.deliver_pending(flaky_adapter, max_retries=3)
+        self.assertEqual(r1[0]["status"], "FAILED_RETRYABLE")
+        r2 = ledger.deliver_pending(flaky_adapter, max_retries=3)
+        self.assertEqual(r2[0]["status"], "FAILED_RETRYABLE")
+        r3 = ledger.deliver_pending(flaky_adapter, max_retries=3)
+        self.assertEqual(r3[0]["status"], "DEAD_LETTER")
+        # Replay once downstream recovers; original eventTime is preserved verbatim!
+        r4 = ledger.replay_failed(flaky_adapter, max_retries=3)
+        self.assertEqual(r4[0]["status"], "DELIVERED_MOCK")
+        self.assertEqual(flaky_adapter.delivered_payloads[0]["eventTime"], "2026-11-29T09:15:30Z")
+        self.assertFalse(flaky_adapter.delivered_payloads[0]["externalJiraWriteExecuted"])
+
+    def test_multi_pr_multi_repo_prevents_premature_completion(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-404 multi-repo feature")
+        # PR #1 in repo-a merged + verified; PR #2 in repo-b still open
+        ev_a_merge = build_progress_event(
+            event_type="pr_merged",
+            event_time="2026-11-29T10:00:00Z",
+            sequence=1,
+            repository="example-org/service-a",
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 10,
+                "url": "https://github.com/example-org/service-a/pull/10",
+                "title": "IPW-404 part 1",
+                "headBranch": "feat/ipw-404-a",
+                "baseBranch": "main",
+                "mergeStrategy": "squash",
+                "state": "merged",
+            },
+        )
+        ev_a_ver = build_progress_event(
+            event_type="hosted_verification_passed",
+            event_time="2026-11-29T10:05:00Z",
+            sequence=2,
+            repository="example-org/service-a",
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-a1", "url": None},
+        )
+        ev_b_open = build_progress_event(
+            event_type="pr_opened",
+            event_time="2026-11-29T10:02:00Z",
+            sequence=3,
+            repository="example-org/service-b",
+            commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 20,
+                "url": "https://github.com/example-org/service-b/pull/20",
+                "title": "IPW-404 part 2",
+                "headBranch": "feat/ipw-404-b",
+                "baseBranch": "main",
+                "mergeStrategy": None,
+                "state": "open",
+            },
+        )
+        ev_accept = build_progress_event(
+            event_type="acceptance_recorded",
+            event_time="2026-11-29T10:10:00Z",
+            sequence=4,
+            repository="example-org/service-a",
+            commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            acceptance_outcome="accepted",
+        )
+        for ev in (ev_a_merge, ev_a_ver, ev_b_open, ev_accept):
+            ledger.ingest(ev)
+        wi = ledger.state["workItems"]["IPW-404"]
+        # Still NOT Done because service-b#20 is still open!
+        self.assertFalse(wi["allLinkedPRsMerged"])
+        self.assertFalse(wi["readyForAcceptanceReview"])
+        self.assertFalse(wi["workItemDone"])
+
+        # Once service-b#20 merges, explicit acceptance + all PRs merged + verified -> workItemDone=True
+        ev_b_merge = build_progress_event(
+            event_type="pr_merged",
+            event_time="2026-11-29T10:15:00Z",
+            sequence=5,
+            repository="example-org/service-b",
+            commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"],
+            linkage=linked["linkage"],
+            synthetic=True,
+            pr={
+                "number": 20,
+                "url": "https://github.com/example-org/service-b/pull/20",
+                "title": "IPW-404 part 2",
+                "headBranch": "feat/ipw-404-b",
+                "baseBranch": "main",
+                "mergeStrategy": "merge",
+                "state": "merged",
+            },
+        )
+        ledger.ingest(ev_b_merge)
+        wi_after = ledger.state["workItems"]["IPW-404"]
+        self.assertTrue(wi_after["allLinkedPRsMerged"])
+        self.assertTrue(wi_after["readyForAcceptanceReview"])
+        self.assertTrue(wi_after["workItemDone"])
+
+    def test_unauthorized_fork_publishing_and_disabled_jira_fail_closed(self) -> None:
+        with self.assertRaises(UnauthorizedPublishError):
+            assert_trusted_publish_context(
+                event_name="pull_request_target",
+                head_repo="external-attacker/example-service",
+                base_repo=SYNTHETIC_REPO,
+                is_fork=True,
+            )
+        with self.assertRaises(JiraDeliveryDisabledError):
+            assert_external_jira_disabled(jira_enabled=True)
+        with self.assertRaises(ProgressError):
+            build_progress_event(
+                event_type="pr_opened",
+                event_time="not-a-timestamp",
+                repository=SYNTHETIC_REPO,
+                commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=["IPW-1"],
+                linkage={"source": "pr_title", "exemptReason": None, "warnings": [], "conflicts": [], "malformed": []},
+            )
+
+    def test_durable_ledger_roundtrip_and_schema_version(self) -> None:
+        state, _ = run_synthetic_six_stage_demo()
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "ledger.json"
+            ledger = ProgressLedger(state)
+            ledger.save(path)
+            loaded = ProgressLedger.load(path)
+            self.assertEqual(loaded.state, state)
+            for ev in loaded.state["events"]:
+                self.assertEqual(ev["schemaVersion"], SCHEMA_VERSION)
+                self.assertFalse(ev["authority"]["jiraWriteExecuted"])
+                self.assertFalse(ev["authority"]["autoCompleteWorkItem"])
+                self.assertFalse(ev["authority"]["productionAuthorized"])
+
+
+if __name__ == "__main__":
+    unittest.main()

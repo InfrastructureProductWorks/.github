@@ -1,0 +1,288 @@
+name: Work-item progress capture (reusable)
+
+# Trusted progress-record generator and dry-run Jira preview adapter.
+# - Never checks out untrusted PR head code.
+# - Rejects forked/untrusted PR heads from privileged publication.
+# - External Jira delivery is intentionally disabled (no Jira credentials required).
+on:
+  workflow_call:
+    inputs:
+      event_type:
+        description: Explicit progress event type (auto-derived when omitted)
+        required: false
+        type: string
+        default: ""
+      environment_name:
+        description: Target environment name (for deployment, verification, rollback, acceptance)
+        required: false
+        type: string
+        default: ""
+      deployment_id:
+        description: Optional deployment ID
+        required: false
+        type: string
+        default: ""
+      environment_url:
+        description: Optional HTTPS environment URL
+        required: false
+        type: string
+        default: ""
+      artifact_name:
+        description: Optional immutable artifact name
+        required: false
+        type: string
+        default: ""
+      artifact_digest:
+        description: Optional sha256 artifact digest
+        required: false
+        type: string
+        default: ""
+      prior_artifact_digest:
+        description: Optional retained prior sha256 artifact digest for rollback
+        required: false
+        type: string
+        default: ""
+      work_items:
+        description: Optional comma-separated work-item keys (for manual/deployment/verification events)
+        required: false
+        type: string
+        default: ""
+      summary:
+        description: Optional human-readable event summary
+        required: false
+        type: string
+        default: ""
+      synthetic:
+        description: Mark emitted record as synthetic
+        required: false
+        type: boolean
+        default: false
+      helper_ref:
+        description: Exact ref/SHA of InfrastructureProductWorks/.github helper scripts
+        required: false
+        type: string
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  capture-progress:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted org progress helper only
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: InfrastructureProductWorks/.github
+          ref: ${{ inputs.helper_ref }}
+          path: .ipw-progress-helper
+          persist-credentials: false
+
+      - name: Generate versioned progress event and dry-run Jira preview
+        id: emit
+        env:
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_SHA: ${{ github.sha }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_EVENT_PATH: ${{ github.event_path }}
+          INPUT_EVENT_TYPE: ${{ inputs.event_type }}
+          INPUT_ENVIRONMENT_NAME: ${{ inputs.environment_name }}
+          INPUT_DEPLOYMENT_ID: ${{ inputs.deployment_id }}
+          INPUT_ENVIRONMENT_URL: ${{ inputs.environment_url }}
+          INPUT_ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          INPUT_ARTIFACT_DIGEST: ${{ inputs.artifact_digest }}
+          INPUT_PRIOR_ARTIFACT_DIGEST: ${{ inputs.prior_artifact_digest }}
+          INPUT_WORK_ITEMS: ${{ inputs.work_items }}
+          INPUT_SUMMARY: ${{ inputs.summary }}
+          INPUT_SYNTHETIC: ${{ inputs.synthetic }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/work-item-progress
+          python3 - <<'PY'
+          import json, os, sys
+          from datetime import datetime, timezone
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import (
+              ProgressLedger,
+              UnauthorizedPublishError,
+              assert_trusted_publish_context,
+              build_progress_event,
+              extract_work_item_linkage,
+          )
+          from jira_progress_adapter import DryRunProgressAdapter
+
+          ev_name = os.environ["GH_EVENT_NAME"]
+          repo = os.environ["GH_REPOSITORY"]
+          sha = os.environ["GH_SHA"]
+          run_url = os.environ["GH_RUN_URL"]
+          payload = json.loads(Path(os.environ["GH_EVENT_PATH"]).read_text(encoding="utf-8"))
+
+          pr_data = payload.get("pull_request")
+          if pr_data:
+              head_repo = (pr_data.get("head") or {}).get("repo", {}).get("full_name")
+              is_fork = bool((pr_data.get("head") or {}).get("repo", {}).get("fork", False))
+              try:
+                  assert_trusted_publish_context(
+                      event_name=ev_name,
+                      head_repo=head_repo,
+                      base_repo=repo,
+                      is_fork=is_fork,
+                  )
+              except UnauthorizedPublishError as exc:
+                  Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(
+                      f"### Work-Item Progress Capture Skipped (Trust Boundary)\n\n{exc}\n",
+                      encoding="utf-8",
+                  )
+                  sys.exit(0)
+
+          now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          event_type = os.environ.get("INPUT_EVENT_TYPE", "").strip()
+          pr_obj = None
+          env_obj = None
+          art_obj = None
+          evidence_links = [run_url]
+          summary = os.environ.get("INPUT_SUMMARY", "").strip()
+          pr_title = ""
+          pr_body = ""
+          head_branch = ""
+          commit_msgs = []
+          commit_sha = sha
+
+          if pr_data:
+              pr_title = pr_data.get("title") or ""
+              pr_body = pr_data.get("body") or ""
+              head_branch = (pr_data.get("head") or {}).get("ref") or ""
+              base_branch = (pr_data.get("base") or {}).get("ref") or "main"
+              commit_sha = (pr_data.get("head") or {}).get("sha") or sha
+              pr_url = pr_data.get("html_url") or f"https://github.com/{repo}/pull/{pr_data['number']}"
+              evidence_links.append(pr_url)
+              merged = bool(pr_data.get("merged", False))
+              draft = bool(pr_data.get("draft", False))
+              pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pr_data.get("state") == "closed" else "open"))
+              pr_obj = {
+                  "number": int(pr_data["number"]),
+                  "url": pr_url,
+                  "title": pr_title,
+                  "headBranch": head_branch,
+                  "baseBranch": base_branch,
+                  "mergeStrategy": "merge" if merged else None,
+                  "state": pr_state,
+              }
+              if not event_type:
+                  action = payload.get("action", "")
+                  if ev_name == "pull_request_review":
+                      rstate = (payload.get("review") or {}).get("state", "").lower()
+                      event_type = {
+                          "approved": "review_approved",
+                          "changes_requested": "review_changes_requested",
+                      }.get(rstate, "review_requested")
+                  elif action == "converted_to_draft" or (action == "opened" and draft):
+                      event_type = "pr_drafted"
+                  elif action == "ready_for_review":
+                      event_type = "pr_ready_for_review"
+                  elif action == "reopened":
+                      event_type = "pr_reopened"
+                  elif action == "review_requested":
+                      event_type = "review_requested"
+                  elif action == "closed":
+                      event_type = "pr_merged" if merged else "pr_closed_unmerged"
+                  else:
+                      event_type = "pr_opened"
+          elif ev_name == "deployment_status":
+              dep = payload.get("deployment") or {}
+              dst = payload.get("deployment_status") or {}
+              commit_sha = dep.get("sha") or sha
+              env_name = dst.get("environment") or dep.get("environment") or os.environ.get("INPUT_ENVIRONMENT_NAME") or "unknown"
+              env_obj = {
+                  "name": env_name,
+                  "deploymentId": str(dep.get("id", "")),
+                  "url": dst.get("environment_url") or None,
+              }
+              if dst.get("log_url"):
+                  evidence_links.append(dst["log_url"])
+              if not event_type:
+                  st = (dst.get("state") or "").lower()
+                  event_type = {
+                      "success": "deployment_succeeded",
+                      "failure": "deployment_failed",
+                      "error": "deployment_failed",
+                  }.get(st, "deployment_started")
+              summary = summary or dst.get("description") or f"Deployment {event_type} for {env_name}"
+          elif ev_name == "push":
+              head_commit = payload.get("head_commit") or {}
+              if head_commit.get("message"):
+                  commit_msgs.append(head_commit["message"])
+              if head_commit.get("url"):
+                  evidence_links.append(head_commit["url"])
+              if not event_type:
+                  event_type = "pr_merged"
+              summary = summary or f"Main branch updated at {commit_sha[:10]}"
+
+          if not event_type:
+              event_type = "checks_passed"
+
+          if os.environ.get("INPUT_ENVIRONMENT_NAME"):
+              env_obj = {
+                  "name": os.environ["INPUT_ENVIRONMENT_NAME"],
+                  "deploymentId": os.environ.get("INPUT_DEPLOYMENT_ID") or None,
+                  "url": os.environ.get("INPUT_ENVIRONMENT_URL") or None,
+              }
+          if os.environ.get("INPUT_ARTIFACT_NAME") and os.environ.get("INPUT_ARTIFACT_DIGEST"):
+              art_obj = {
+                  "name": os.environ["INPUT_ARTIFACT_NAME"],
+                  "digest": os.environ["INPUT_ARTIFACT_DIGEST"],
+                  "priorDigest": os.environ.get("INPUT_PRIOR_ARTIFACT_DIGEST") or None,
+                  "sourceRevision": commit_sha,
+              }
+
+          explicit_items = [
+              k.strip() for k in os.environ.get("INPUT_WORK_ITEMS", "").split(",") if k.strip()
+          ] or None
+          linked = extract_work_item_linkage(
+              pr_body=pr_body,
+              pr_title=pr_title,
+              branch_name=head_branch,
+              commit_messages=commit_msgs,
+              explicit_work_items=explicit_items,
+              allow_unlinked=True,
+          )
+          event = build_progress_event(
+              event_type=event_type,
+              event_time=now_utc,
+              sequence=0,
+              repository=repo,
+              commit_sha=commit_sha,
+              work_items=linked["workItems"],
+              linkage=linked["linkage"],
+              synthetic=os.environ.get("INPUT_SYNTHETIC", "false").lower() == "true",
+              pr=pr_obj,
+              artifact=art_obj,
+              environment=env_obj,
+              evidence_links=evidence_links,
+              summary=summary,
+          )
+          ledger = ProgressLedger()
+          receipt = ledger.ingest(event)
+          adapter = DryRunProgressAdapter()
+          delivery = ledger.deliver_pending(adapter)
+
+          out_dir = Path("artifacts/work-item-progress")
+          (out_dir / "event.json").write_text(json.dumps(event, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+          ledger.save(out_dir / "ledger.json")
+          ledger.append_jsonl(out_dir / "events.jsonl", event)
+          preview_md = adapter.render_markdown_preview(event, ledger.state["workItems"])
+          (out_dir / "jira-preview.md").write_text(preview_md, encoding="utf-8")
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          print(json.dumps({"eventId": event["eventId"], "receipt": receipt, "deliveryStatus": delivery[0]["status"]}, indent=2))
+          PY
+
+      - name: Retain immutable progress event and dry-run preview artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: work-item-progress-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/work-item-progress/
+          if-no-files-found: error
+          retention-days: 90
