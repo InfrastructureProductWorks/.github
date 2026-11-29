@@ -867,6 +867,26 @@ class WorkItemProgressTests(unittest.TestCase):
                 default_branch="main",
             )
         )
+        # Trusted default-branch reusable caller with sibling job failure (if: always() failure capture) is accepted
+        self.assertTrue(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**default_caller_run, "status": "completed", "conclusion": "failure"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject cancelled or in-progress producing runs
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "status": "completed", "conclusion": "cancelled"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
         # Reject unrelated workflow on non-default branch
         self.assertFalse(
             is_trusted_artifact_provenance(
