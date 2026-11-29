@@ -790,13 +790,19 @@ jobs:
                       ["gh", "api", f"repos/{repo}/compare/{msha}...{commit_sha}"],
                       capture_output=True, text=True,
                   )
-                  if cmp_res.returncode == 0 and cmp_res.stdout.strip():
-                      try:
-                          cmp_status = (json.loads(cmp_res.stdout).get("status") or "").lower()
-                          if cmp_status in ("ahead", "identical"):
-                              covered.append(msha)
-                      except json.JSONDecodeError:
-                          pass
+                  if cmp_res.returncode != 0:
+                      err_txt = (cmp_res.stderr or "") + (cmp_res.stdout or "")
+                      if "404" in err_txt or "Not Found" in err_txt:
+                          continue
+                      _skip(f"Unable to verify commit ancestry via compare/{msha[:10]}...{commit_sha[:10]} (rc={cmp_res.returncode}); deferring fail-closed.")
+                  if not cmp_res.stdout.strip():
+                      _skip(f"Empty response from compare/{msha[:10]}...{commit_sha[:10]}; deferring fail-closed.")
+                  try:
+                      cmp_status = (json.loads(cmp_res.stdout).get("status") or "").lower()
+                  except json.JSONDecodeError:
+                      _skip(f"Malformed JSON from compare/{msha[:10]}...{commit_sha[:10]}; deferring fail-closed.")
+                  if cmp_status in ("ahead", "identical"):
+                      covered.append(msha)
               if covered:
                   env_obj["coveredCommits"] = covered
                   if not os.environ.get("INPUT_WORK_ITEMS", "").strip():

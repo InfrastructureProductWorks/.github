@@ -848,7 +848,7 @@ def build_progress_event(
 
     facts = _facts_for_event(event_type, acceptance_outcome=acceptance_outcome)
 
-    identity_tuple = {
+    identity_tuple: dict[str, Any] = {
         "schemaVersion": SCHEMA_VERSION,
         "eventType": event_type,
         "eventTime": event_time,
@@ -862,6 +862,8 @@ def build_progress_event(
         "workItems": clean_items,
         "facts": facts,
     }
+    if clean_env and clean_env.get("coveredCommits"):
+        identity_tuple["coveredCommits"] = sorted(clean_env["coveredCommits"])
     event_id = "sha256:" + hashlib.sha256(_canonical_json(identity_tuple)).hexdigest()
     idempotency_key = (
         f"{repository}:{clean_pr['number'] if clean_pr else 'no-pr'}:"
@@ -1033,15 +1035,18 @@ class ProgressLedger:
         target_items = event["workItems"] or ["_UNLINKED_"]
         target_set = set(target_items)
         detached_records: list[dict[str, Any]] = []
-        moved_pr_slot: dict[str, Any] | None = None
-        if event.get("pr") is not None and event["facts"].get("code") is not None:
+        existing_pr_slot: dict[str, Any] | None = None
+        if event.get("pr") is not None:
             pr_key = f"{event['repository']}#{event['pr']['number']}"
-            for other_wi, other_rec in self.state["workItems"].items():
-                if other_wi not in target_set and pr_key in other_rec["pullRequests"]:
-                    existing_slot = other_rec["pullRequests"].pop(pr_key)
-                    if moved_pr_slot is None:
-                        moved_pr_slot = deepcopy(existing_slot)
-                    detached_records.append(other_rec)
+            for other_rec in self.state["workItems"].values():
+                if pr_key in other_rec["pullRequests"]:
+                    existing_pr_slot = deepcopy(other_rec["pullRequests"][pr_key])
+                    break
+            if event["facts"].get("code") is not None:
+                for other_wi, other_rec in self.state["workItems"].items():
+                    if other_wi not in target_set and pr_key in other_rec["pullRequests"]:
+                        other_rec["pullRequests"].pop(pr_key)
+                        detached_records.append(other_rec)
 
         for wi in target_items:
             record = self.state["workItems"].setdefault(
@@ -1065,8 +1070,8 @@ class ProgressLedger:
             # PR-scoped facts: code/review/validation bound to exact current PR commitSha
             if event.get("pr") is not None:
                 pr_key = f"{event['repository']}#{event['pr']['number']}"
-                if pr_key not in record["pullRequests"] and moved_pr_slot is not None:
-                    record["pullRequests"][pr_key] = deepcopy(moved_pr_slot)
+                if pr_key not in record["pullRequests"] and existing_pr_slot is not None:
+                    record["pullRequests"][pr_key] = deepcopy(existing_pr_slot)
                 pr_slot = record["pullRequests"].setdefault(
                     pr_key,
                     {

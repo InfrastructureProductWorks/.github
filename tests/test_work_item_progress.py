@@ -1845,6 +1845,88 @@ class WorkItemProgressTests(unittest.TestCase):
         )
         self.assertTrue(l2.state["workItems"]["AA-9"]["readyForAcceptanceReview"])
 
+    def test_additive_linkage_preserves_pr_facts_and_replay_recovers_coverage(self) -> None:
+        # 1. Expanding PR linkage from AA-10 -> AA-10, BB-10 copies retained failed validation into BB-10
+        ledger = ProgressLedger()
+        aa = extract_work_item_linkage(pr_body="Work-Item: AA-10")
+        both = extract_work_item_linkage(pr_body="Work-Item: AA-10, BB-10")
+        pr_meta = {
+            "number": 401, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/401",
+            "title": "PR 401", "headBranch": "feat/401", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="checks_failed", event_time="2026-11-29T10:01:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=aa["workItems"], linkage=aa["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        # Add BB-10 alongside AA-10 (no detachment occurs)
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:02:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=both["workItems"], linkage=both["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=both["workItems"], linkage=both["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-401", "url": None},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=both["workItems"], linkage=both["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-401", "url": None},
+        ))
+        self.assertEqual(
+            ledger.state["workItems"]["BB-10"]["pullRequests"][f"{SYNTHETIC_REPO}#401"]["facts"]["validation"],
+            "failed",
+        )
+        self.assertFalse(ledger.state["workItems"]["AA-10"]["readyForAcceptanceReview"])
+        self.assertFalse(ledger.state["workItems"]["BB-10"]["readyForAcceptanceReview"])
+
+        # 2. Replaying a verification event with newly recovered coveredCommits is NOT discarded as duplicate
+        l2 = ProgressLedger()
+        cc = extract_work_item_linkage(pr_body="Work-Item: CC-10")
+        l2.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        l2.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+        ))
+        l2.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+        ))
+        self.assertFalse(l2.state["workItems"]["CC-10"]["readyForAcceptanceReview"])
+
+        # Same source event replayed with recovered coveredCommits=[SYNTHETIC_COMMIT_1]
+        rep = l2.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=cc["workItems"], linkage=cc["linkage"], synthetic=True,
+            environment={
+                "name": "test-staging",
+                "deploymentId": "dep-batch",
+                "url": None,
+                "coveredCommits": [SYNTHETIC_COMMIT_1],
+            },
+        ))
+        self.assertEqual(rep["status"], "applied")
+        self.assertTrue(l2.state["workItems"]["CC-10"]["readyForAcceptanceReview"])
+
 
 if __name__ == "__main__":
     unittest.main()
