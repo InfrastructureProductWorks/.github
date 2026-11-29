@@ -120,7 +120,7 @@
 - **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb…`, prior `sha256:aaaaaaaaaaaa…`)
 - **Recorded facts:** `verification=failed`
 - **Summary:** Simulated synthetic staging probe detected regression; initiating rollback.
-- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False
+- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False
 - **Evidence links:** https://github.com/example-org/example-service/actions/runs/90004
 
 ---

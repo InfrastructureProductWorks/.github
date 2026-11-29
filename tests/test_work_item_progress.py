@@ -699,6 +699,64 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(reconciled_ab.state["workItems"], reconciled_ba.state["workItems"])
         self.assertEqual(len(reconciled_ab.state["events"]), 2)
 
+    def test_same_sha_different_deployment_id_verification_rejected(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-409 deploymentId binding")
+        pr_meta = {
+            "number": 89, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/89",
+            "title": "IPW-409", "headBranch": "feat/ipw-409", "baseBranch": "main",
+            "mergeStrategy": "merge", "state": "merged",
+        }
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-new", "url": None},
+        ))
+        # Verification explicitly referencing older deploymentId 'dep-old' for the same SHA must be rejected
+        r = ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-old", "url": None},
+        ))
+        self.assertEqual(r["status"], "stale_ignored_for_state")
+        wi = ledger.state["workItems"]["IPW-409"]
+        self.assertFalse(wi["readyForAcceptanceReview"])
+
+    def test_pr_head_advance_invalidates_prior_review_approval(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-410 review invalidation")
+        pr_meta = {
+            "number": 90, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/90",
+            "title": "IPW-410", "headBranch": "feat/ipw-410", "baseBranch": "main",
+            "mergeStrategy": None, "state": "open",
+        }
+        ledger.ingest(build_progress_event(
+            event_type="pr_opened", event_time="2026-11-29T10:00:00Z", sequence=1,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="review_approved", event_time="2026-11-29T10:02:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="pr_opened", event_time="2026-11-29T10:05:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        pr_slot = ledger.state["workItems"]["IPW-410"]["pullRequests"][f"{SYNTHETIC_REPO}#90"]
+        self.assertEqual(pr_slot["commitSha"], SYNTHETIC_COMMIT_2)
+        self.assertEqual(pr_slot["facts"]["review"], "none")
+        self.assertIsNone(pr_slot["reviewedCommitSha"])
+
 
 if __name__ == "__main__":
     unittest.main()

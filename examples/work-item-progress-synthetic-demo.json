@@ -1,627 +1,4 @@
 {
-  "auditLog": [
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service#42:code=draft"
-      ],
-      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
-      "eventTime": "2026-11-29T10:00:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service#42:review=changes_requested"
-      ],
-      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
-      "eventTime": "2026-11-29T10:05:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [],
-      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
-      "eventTime": "2026-11-29T10:15:00Z",
-      "staleIgnored": [
-        "IPW-9001:example-org/example-service#42:validation-commit-mismatch"
-      ],
-      "status": "stale_ignored_for_state"
-    },
-    {
-      "applied": [],
-      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
-      "eventTime": "2026-11-29T10:18:00Z",
-      "staleIgnored": [
-        "IPW-9001:example-org/example-service#42:review-commit-mismatch"
-      ],
-      "status": "stale_ignored_for_state"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service#42:code=merged"
-      ],
-      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
-      "eventTime": "2026-11-29T10:20:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service:test-staging:deployment=succeeded"
-      ],
-      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
-      "eventTime": "2026-11-29T10:25:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service:test-staging:verification=passed"
-      ],
-      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
-      "eventTime": "2026-11-29T10:30:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service:test-staging:verification=failed"
-      ],
-      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
-      "eventTime": "2026-11-29T10:40:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    },
-    {
-      "applied": [
-        "IPW-9001:example-org/example-service:test-staging:deployment=rolled_back",
-        "IPW-9001:example-org/example-service:test-staging:verification=passed"
-      ],
-      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
-      "eventTime": "2026-11-29T10:45:00Z",
-      "staleIgnored": [],
-      "status": "applied"
-    }
-  ],
-  "deliveryLedger": {
-    "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab": {
-      "attempts": 1,
-      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:42:no-env:checks_passed:222222222222:40145cbe36e2",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:15:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `checks_passed` at `2026-11-29T10:15:00Z` (`sha256:40145cbe36e26b53\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `validation=passed`\n- **Summary:** Required CI checks passed on updated commit.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90001\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4": {
-      "attempts": 1,
-      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:42:no-env:review_approved:222222222222:45d637f11a53",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:18:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `review_approved` at `2026-11-29T10:18:00Z` (`sha256:45d637f11a53684e\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `review=approved`\n- **Summary:** Code review approved on verified commit.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939": {
-      "attempts": 1,
-      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_failed:222222222222:46fdb7e1f87a",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:40:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `hosted_verification_failed` at `2026-11-29T10:40:00Z` (`sha256:46fdb7e1f87a6afd\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-102`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `verification=failed`\n- **Summary:** Simulated synthetic staging probe detected regression; initiating rollback.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90004\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b": {
-      "attempts": 1,
-      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:42:no-env:review_changes_requested:111111111111:510578823b44",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:05:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `review_changes_requested` at `2026-11-29T10:05:00Z` (`sha256:510578823b443e6a\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `review=changes_requested`\n- **Summary:** Reviewer requested stricter rollback verification.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2": {
-      "attempts": 1,
-      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:rollback_completed:111111111111:6cb24fad5171",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:45:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `rollback_completed` at `2026-11-29T10:45:00Z` (`sha256:6cb24fad517105df\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Environment:** `test-staging` (deployment: `dep-synth-103`)\n- **Artifact:** `example-service-oci` (`sha256:aaaaaaaaaaaa\u2026`, prior `sha256:bbbbbbbbbbbb\u2026`)\n- **Recorded facts:** `deployment=rolled_back, verification=passed`\n- **Summary:** Rolled back test-staging to retained prior verified artifact and re-verified health.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90005\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990": {
-      "attempts": 1,
-      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:42:no-env:pr_merged:222222222222:850275c27b85",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:20:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `pr_merged` at `2026-11-29T10:20:00Z` (`sha256:850275c27b850e93\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`merged`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `code=merged`\n- **Summary:** Squash-merged to main; work-item linkage carried forward automatically.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/commit/2222222222222222222222222222222222222222\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14": {
-      "attempts": 1,
-      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:42:no-env:pr_drafted:111111111111:a920e4e6a3cd",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:00:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `pr_drafted` at `2026-11-29T10:00:00Z` (`sha256:a920e4e6a3cd9c99\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`draft`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `code=draft`\n- **Summary:** Draft PR opened for synthetic work item IPW-9001.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b": {
-      "attempts": 1,
-      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_passed:222222222222:cced77ea53c7",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:30:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `hosted_verification_passed` at `2026-11-29T10:30:00Z` (`sha256:cced77ea53c731b1\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-101`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `verification=passed`\n- **Summary:** Hosted staging synthetic journey, restart, and isolation checks passed (workItemDone remains false until explicit acceptance).\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90003\n",
-      "status": "DRY_RUN_READY"
-    },
-    "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51": {
-      "attempts": 1,
-      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
-      "externalJiraWriteExecuted": false,
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:deployment_succeeded:222222222222:fde7b5b19ae2",
-      "lastError": null,
-      "originalEventTime": "2026-11-29T10:25:00Z",
-      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `deployment_succeeded` at `2026-11-29T10:25:00Z` (`sha256:fde7b5b19ae2ad56\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-101`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `deployment=succeeded`\n- **Summary:** Deployed immutable tested artifact to test-staging.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90002\n",
-      "status": "DRY_RUN_READY"
-    }
-  },
-  "events": [
-    {
-      "artifact": null,
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "1111111111111111111111111111111111111111",
-      "environment": null,
-      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
-      "eventTime": "2026-11-29T10:00:00Z",
-      "eventType": "pr_drafted",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/pull/42"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": "draft",
-        "deployment": null,
-        "review": null,
-        "validation": null,
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:42:no-env:pr_drafted:111111111111:a920e4e6a3cd",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "pr_body_trailer",
-        "warnings": []
-      },
-      "pr": {
-        "baseBranch": "main",
-        "headBranch": "feat/ipw-9001-staging-health",
-        "mergeStrategy": null,
-        "number": 42,
-        "state": "draft",
-        "title": "feat(staging): IPW-9001 add staging health contract",
-        "url": "https://github.com/example-org/example-service/pull/42"
-      },
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 1,
-      "summary": "Draft PR opened for synthetic work item IPW-9001.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": null,
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "1111111111111111111111111111111111111111",
-      "environment": null,
-      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
-      "eventTime": "2026-11-29T10:05:00Z",
-      "eventType": "review_changes_requested",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/pull/42"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": null,
-        "review": "changes_requested",
-        "validation": null,
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:42:no-env:review_changes_requested:111111111111:510578823b44",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "pr_body_trailer",
-        "warnings": []
-      },
-      "pr": {
-        "baseBranch": "main",
-        "headBranch": "feat/ipw-9001-staging-health",
-        "mergeStrategy": null,
-        "number": 42,
-        "state": "open",
-        "title": "feat(staging): IPW-9001 add staging health contract",
-        "url": "https://github.com/example-org/example-service/pull/42"
-      },
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 2,
-      "summary": "Reviewer requested stricter rollback verification.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": null,
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": null,
-      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
-      "eventTime": "2026-11-29T10:15:00Z",
-      "eventType": "checks_passed",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/actions/runs/90001"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": null,
-        "review": null,
-        "validation": "passed",
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:42:no-env:checks_passed:222222222222:40145cbe36e2",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "pr_body_trailer",
-        "warnings": []
-      },
-      "pr": {
-        "baseBranch": "main",
-        "headBranch": "feat/ipw-9001-staging-health",
-        "mergeStrategy": null,
-        "number": 42,
-        "state": "open",
-        "title": "feat(staging): IPW-9001 add staging health contract",
-        "url": "https://github.com/example-org/example-service/pull/42"
-      },
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 3,
-      "summary": "Required CI checks passed on updated commit.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": null,
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": null,
-      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
-      "eventTime": "2026-11-29T10:18:00Z",
-      "eventType": "review_approved",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/pull/42"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": null,
-        "review": "approved",
-        "validation": null,
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:42:no-env:review_approved:222222222222:45d637f11a53",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "pr_body_trailer",
-        "warnings": []
-      },
-      "pr": {
-        "baseBranch": "main",
-        "headBranch": "feat/ipw-9001-staging-health",
-        "mergeStrategy": null,
-        "number": 42,
-        "state": "open",
-        "title": "feat(staging): IPW-9001 add staging health contract",
-        "url": "https://github.com/example-org/example-service/pull/42"
-      },
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 4,
-      "summary": "Code review approved on verified commit.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": null,
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": null,
-      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
-      "eventTime": "2026-11-29T10:20:00Z",
-      "eventType": "pr_merged",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/commit/2222222222222222222222222222222222222222"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": "merged",
-        "deployment": null,
-        "review": null,
-        "validation": null,
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:42:no-env:pr_merged:222222222222:850275c27b85",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "pr_body_trailer",
-        "warnings": []
-      },
-      "pr": {
-        "baseBranch": "main",
-        "headBranch": "feat/ipw-9001-staging-health",
-        "mergeStrategy": "squash",
-        "number": 42,
-        "state": "merged",
-        "title": "feat(staging): IPW-9001 add staging health contract",
-        "url": "https://github.com/example-org/example-service/pull/42"
-      },
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 5,
-      "summary": "Squash-merged to main; work-item linkage carried forward automatically.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": {
-        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "name": "example-service-oci",
-        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "sourceRevision": "2222222222222222222222222222222222222222"
-      },
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": {
-        "deploymentId": "dep-synth-101",
-        "name": "test-staging",
-        "url": "https://staging.example.invalid"
-      },
-      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
-      "eventTime": "2026-11-29T10:25:00Z",
-      "eventType": "deployment_succeeded",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/actions/runs/90002"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": "succeeded",
-        "review": null,
-        "validation": null,
-        "verification": null
-      },
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:deployment_succeeded:222222222222:fde7b5b19ae2",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "commit_trailers",
-        "warnings": []
-      },
-      "pr": null,
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 6,
-      "summary": "Deployed immutable tested artifact to test-staging.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": {
-        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "name": "example-service-oci",
-        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "sourceRevision": "2222222222222222222222222222222222222222"
-      },
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": {
-        "deploymentId": "dep-synth-101",
-        "name": "test-staging",
-        "url": "https://staging.example.invalid"
-      },
-      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
-      "eventTime": "2026-11-29T10:30:00Z",
-      "eventType": "hosted_verification_passed",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/actions/runs/90003"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": null,
-        "review": null,
-        "validation": null,
-        "verification": "passed"
-      },
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_passed:222222222222:cced77ea53c7",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "commit_trailers",
-        "warnings": []
-      },
-      "pr": null,
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 7,
-      "summary": "Hosted staging synthetic journey, restart, and isolation checks passed (workItemDone remains false until explicit acceptance).",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": {
-        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "name": "example-service-oci",
-        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "sourceRevision": "2222222222222222222222222222222222222222"
-      },
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "2222222222222222222222222222222222222222",
-      "environment": {
-        "deploymentId": "dep-synth-102",
-        "name": "test-staging",
-        "url": "https://staging.example.invalid"
-      },
-      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
-      "eventTime": "2026-11-29T10:40:00Z",
-      "eventType": "hosted_verification_failed",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/actions/runs/90004"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": null,
-        "review": null,
-        "validation": null,
-        "verification": "failed"
-      },
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_failed:222222222222:46fdb7e1f87a",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "commit_trailers",
-        "warnings": []
-      },
-      "pr": null,
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 8,
-      "summary": "Simulated synthetic staging probe detected regression; initiating rollback.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    },
-    {
-      "artifact": {
-        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "name": "example-service-oci",
-        "priorDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "sourceRevision": "1111111111111111111111111111111111111111"
-      },
-      "authority": {
-        "autoCompleteWorkItem": false,
-        "jiraWriteExecuted": false,
-        "productionAuthorized": false
-      },
-      "commitSha": "1111111111111111111111111111111111111111",
-      "environment": {
-        "deploymentId": "dep-synth-103",
-        "name": "test-staging",
-        "url": "https://staging.example.invalid"
-      },
-      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
-      "eventTime": "2026-11-29T10:45:00Z",
-      "eventType": "rollback_completed",
-      "evidenceLinks": [
-        "https://github.com/example-org/example-service/actions/runs/90005"
-      ],
-      "facts": {
-        "acceptance": null,
-        "code": null,
-        "deployment": "rolled_back",
-        "review": null,
-        "validation": null,
-        "verification": "passed"
-      },
-      "idempotencyKey": "example-org/example-service:no-pr:test-staging:rollback_completed:111111111111:6cb24fad5171",
-      "linkage": {
-        "conflicts": [],
-        "exemptReason": null,
-        "malformed": [],
-        "source": "commit_trailers",
-        "warnings": []
-      },
-      "pr": null,
-      "repository": "example-org/example-service",
-      "schemaVersion": "ipw.work-item-progress-event/v1",
-      "sequence": 9,
-      "summary": "Rolled back test-staging to retained prior verified artifact and re-verified health.",
-      "synthetic": true,
-      "workItems": [
-        "IPW-9001"
-      ]
-    }
-  ],
   "schemaVersion": "ipw.work-item-progress-ledger/v1",
   "seenEventIds": [
     "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
@@ -634,50 +11,534 @@
     "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
     "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2"
   ],
+  "events": [
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
+      "idempotencyKey": "example-org/example-service:42:no-env:pr_drafted:111111111111:a920e4e6a3cd",
+      "eventType": "pr_drafted",
+      "eventTime": "2026-11-29T10:00:00Z",
+      "sequence": 1,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "1111111111111111111111111111111111111111",
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/example-org/example-service/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": null,
+        "state": "draft"
+      },
+      "artifact": null,
+      "environment": null,
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "pr_body_trailer",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": "draft",
+        "review": null,
+        "validation": null,
+        "deployment": null,
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Draft PR opened for synthetic work item IPW-9001.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/pull/42"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
+      "idempotencyKey": "example-org/example-service:42:no-env:review_changes_requested:111111111111:510578823b44",
+      "eventType": "review_changes_requested",
+      "eventTime": "2026-11-29T10:05:00Z",
+      "sequence": 2,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "1111111111111111111111111111111111111111",
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/example-org/example-service/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": null,
+        "state": "open"
+      },
+      "artifact": null,
+      "environment": null,
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "pr_body_trailer",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": "changes_requested",
+        "validation": null,
+        "deployment": null,
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Reviewer requested stricter rollback verification.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/pull/42"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
+      "idempotencyKey": "example-org/example-service:42:no-env:checks_passed:222222222222:40145cbe36e2",
+      "eventType": "checks_passed",
+      "eventTime": "2026-11-29T10:15:00Z",
+      "sequence": 3,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/example-org/example-service/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": null,
+        "state": "open"
+      },
+      "artifact": null,
+      "environment": null,
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "pr_body_trailer",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": null,
+        "validation": "passed",
+        "deployment": null,
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Required CI checks passed on updated commit.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/actions/runs/90001"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
+      "idempotencyKey": "example-org/example-service:42:no-env:review_approved:222222222222:45d637f11a53",
+      "eventType": "review_approved",
+      "eventTime": "2026-11-29T10:18:00Z",
+      "sequence": 4,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/example-org/example-service/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": null,
+        "state": "open"
+      },
+      "artifact": null,
+      "environment": null,
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "pr_body_trailer",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": "approved",
+        "validation": null,
+        "deployment": null,
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Code review approved on verified commit.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/pull/42"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
+      "idempotencyKey": "example-org/example-service:42:no-env:pr_merged:222222222222:850275c27b85",
+      "eventType": "pr_merged",
+      "eventTime": "2026-11-29T10:20:00Z",
+      "sequence": 5,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": {
+        "number": 42,
+        "url": "https://github.com/example-org/example-service/pull/42",
+        "title": "feat(staging): IPW-9001 add staging health contract",
+        "headBranch": "feat/ipw-9001-staging-health",
+        "baseBranch": "main",
+        "mergeStrategy": "squash",
+        "state": "merged"
+      },
+      "artifact": null,
+      "environment": null,
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "pr_body_trailer",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": "merged",
+        "review": null,
+        "validation": null,
+        "deployment": null,
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Squash-merged to main; work-item linkage carried forward automatically.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/commit/2222222222222222222222222222222222222222"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:deployment_succeeded:222222222222:fde7b5b19ae2",
+      "eventType": "deployment_succeeded",
+      "eventTime": "2026-11-29T10:25:00Z",
+      "sequence": 6,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": null,
+      "artifact": {
+        "name": "example-service-oci",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sourceRevision": "2222222222222222222222222222222222222222"
+      },
+      "environment": {
+        "name": "test-staging",
+        "deploymentId": "dep-synth-101",
+        "url": "https://staging.example.invalid"
+      },
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "commit_trailers",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": null,
+        "validation": null,
+        "deployment": "succeeded",
+        "verification": null,
+        "acceptance": null
+      },
+      "summary": "Deployed immutable tested artifact to test-staging.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/actions/runs/90002"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_passed:222222222222:cced77ea53c7",
+      "eventType": "hosted_verification_passed",
+      "eventTime": "2026-11-29T10:30:00Z",
+      "sequence": 7,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": null,
+      "artifact": {
+        "name": "example-service-oci",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sourceRevision": "2222222222222222222222222222222222222222"
+      },
+      "environment": {
+        "name": "test-staging",
+        "deploymentId": "dep-synth-101",
+        "url": "https://staging.example.invalid"
+      },
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "commit_trailers",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": null,
+        "validation": null,
+        "deployment": null,
+        "verification": "passed",
+        "acceptance": null
+      },
+      "summary": "Hosted staging synthetic journey, restart, and isolation checks passed (workItemDone remains false until explicit acceptance).",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/actions/runs/90003"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_failed:222222222222:46fdb7e1f87a",
+      "eventType": "hosted_verification_failed",
+      "eventTime": "2026-11-29T10:40:00Z",
+      "sequence": 8,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "2222222222222222222222222222222222222222",
+      "pr": null,
+      "artifact": {
+        "name": "example-service-oci",
+        "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "priorDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "sourceRevision": "2222222222222222222222222222222222222222"
+      },
+      "environment": {
+        "name": "test-staging",
+        "deploymentId": "dep-synth-102",
+        "url": "https://staging.example.invalid"
+      },
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "commit_trailers",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": null,
+        "validation": null,
+        "deployment": null,
+        "verification": "failed",
+        "acceptance": null
+      },
+      "summary": "Simulated synthetic staging probe detected regression; initiating rollback.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/actions/runs/90004"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    },
+    {
+      "schemaVersion": "ipw.work-item-progress-event/v1",
+      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:rollback_completed:111111111111:6cb24fad5171",
+      "eventType": "rollback_completed",
+      "eventTime": "2026-11-29T10:45:00Z",
+      "sequence": 9,
+      "synthetic": true,
+      "repository": "example-org/example-service",
+      "commitSha": "1111111111111111111111111111111111111111",
+      "pr": null,
+      "artifact": {
+        "name": "example-service-oci",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "priorDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "sourceRevision": "1111111111111111111111111111111111111111"
+      },
+      "environment": {
+        "name": "test-staging",
+        "deploymentId": "dep-synth-103",
+        "url": "https://staging.example.invalid"
+      },
+      "workItems": [
+        "IPW-9001"
+      ],
+      "linkage": {
+        "source": "commit_trailers",
+        "exemptReason": null,
+        "warnings": [],
+        "conflicts": [],
+        "malformed": []
+      },
+      "facts": {
+        "code": null,
+        "review": null,
+        "validation": null,
+        "deployment": "rolled_back",
+        "verification": "passed",
+        "acceptance": null
+      },
+      "summary": "Rolled back test-staging to retained prior verified artifact and re-verified health.",
+      "evidenceLinks": [
+        "https://github.com/example-org/example-service/actions/runs/90005"
+      ],
+      "authority": {
+        "jiraWriteExecuted": false,
+        "autoCompleteWorkItem": false,
+        "productionAuthorized": false
+      }
+    }
+  ],
   "workItems": {
     "IPW-9001": {
-      "acceptance": {
-        "eventId": null,
-        "eventTime": null,
-        "sequence": -1,
-        "status": "pending"
-      },
-      "allLinkedPRsMerged": true,
-      "environments": {
-        "example-org/example-service:test-staging": {
-          "artifact": {
-            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "name": "example-service-oci",
-            "priorDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            "sourceRevision": "1111111111111111111111111111111111111111"
-          },
-          "commitSha": "1111111111111111111111111111111111111111",
-          "deploymentId": "dep-synth-103",
-          "environment": "test-staging",
-          "facts": {
-            "deployment": "rolled_back",
-            "verification": "passed"
-          },
+      "workItem": "IPW-9001",
+      "synthetic": true,
+      "pullRequests": {
+        "example-org/example-service#42": {
           "repository": "example-org/example-service",
-          "verifiedArtifactDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-          "verifiedCommitSha": "1111111111111111111111111111111111111111",
-          "verifiedDeploymentId": "dep-synth-103",
+          "number": 42,
+          "url": "https://github.com/example-org/example-service/pull/42",
+          "headBranch": "feat/ipw-9001-staging-health",
+          "commitSha": "2222222222222222222222222222222222222222",
+          "supersededCommits": [
+            "1111111111111111111111111111111111111111"
+          ],
+          "validatedCommitSha": null,
+          "reviewedCommitSha": "1111111111111111111111111111111111111111",
+          "facts": {
+            "code": "merged",
+            "review": "changes_requested",
+            "validation": "pending"
+          },
           "watermarks": {
-            "deployment": {
-              "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
-              "eventTime": "2026-11-29T10:45:00Z",
-              "ns": 1795949100000000000,
-              "seq": 9
+            "code": {
+              "ns": 1795947600000000000,
+              "seq": 5,
+              "eventTime": "2026-11-29T10:20:00Z",
+              "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990"
             },
-            "verification": {
-              "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
-              "eventTime": "2026-11-29T10:45:00Z",
-              "ns": 1795949100000000000,
-              "seq": 9
+            "review": {
+              "ns": 1795946700000000000,
+              "seq": 2,
+              "eventTime": "2026-11-29T10:05:00Z",
+              "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b"
             }
           }
         }
       },
+      "environments": {
+        "example-org/example-service:test-staging": {
+          "repository": "example-org/example-service",
+          "environment": "test-staging",
+          "commitSha": "1111111111111111111111111111111111111111",
+          "deploymentId": "dep-synth-103",
+          "artifact": {
+            "name": "example-service-oci",
+            "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "priorDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sourceRevision": "1111111111111111111111111111111111111111"
+          },
+          "verifiedCommitSha": "1111111111111111111111111111111111111111",
+          "verifiedArtifactDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "verifiedDeploymentId": "dep-synth-103",
+          "facts": {
+            "deployment": "rolled_back",
+            "verification": "passed"
+          },
+          "watermarks": {
+            "deployment": {
+              "ns": 1795949100000000000,
+              "seq": 9,
+              "eventTime": "2026-11-29T10:45:00Z",
+              "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2"
+            },
+            "verification": {
+              "ns": 1795949100000000000,
+              "seq": 9,
+              "eventTime": "2026-11-29T10:45:00Z",
+              "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2"
+            }
+          }
+        }
+      },
+      "acceptance": {
+        "status": "pending",
+        "eventId": null,
+        "eventTime": null,
+        "sequence": -1
+      },
+      "allLinkedPRsMerged": true,
+      "readyForAcceptanceReview": true,
+      "workItemDone": false,
       "evidenceLinks": [
         "https://github.com/example-org/example-service/pull/42",
         "https://github.com/example-org/example-service/actions/runs/90001",
@@ -686,44 +547,183 @@
         "https://github.com/example-org/example-service/actions/runs/90003",
         "https://github.com/example-org/example-service/actions/runs/90004",
         "https://github.com/example-org/example-service/actions/runs/90005"
-      ],
-      "pullRequests": {
-        "example-org/example-service#42": {
-          "commitSha": "2222222222222222222222222222222222222222",
-          "facts": {
-            "code": "merged",
-            "review": "changes_requested",
-            "validation": "pending"
-          },
-          "headBranch": "feat/ipw-9001-staging-health",
-          "number": 42,
-          "repository": "example-org/example-service",
-          "reviewedCommitSha": "1111111111111111111111111111111111111111",
-          "supersededCommits": [
-            "1111111111111111111111111111111111111111"
-          ],
-          "url": "https://github.com/example-org/example-service/pull/42",
-          "validatedCommitSha": null,
-          "watermarks": {
-            "code": {
-              "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
-              "eventTime": "2026-11-29T10:20:00Z",
-              "ns": 1795947600000000000,
-              "seq": 5
-            },
-            "review": {
-              "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
-              "eventTime": "2026-11-29T10:05:00Z",
-              "ns": 1795946700000000000,
-              "seq": 2
-            }
-          }
-        }
-      },
-      "readyForAcceptanceReview": true,
-      "synthetic": true,
-      "workItem": "IPW-9001",
-      "workItemDone": false
+      ]
     }
-  }
+  },
+  "deliveryLedger": {
+    "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14": {
+      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
+      "idempotencyKey": "example-org/example-service:42:no-env:pr_drafted:111111111111:a920e4e6a3cd",
+      "originalEventTime": "2026-11-29T10:00:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `pr_drafted` at `2026-11-29T10:00:00Z` (`sha256:a920e4e6a3cd9c99\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`draft`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `code=draft`\n- **Summary:** Draft PR opened for synthetic work item IPW-9001.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n"
+    },
+    "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b": {
+      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
+      "idempotencyKey": "example-org/example-service:42:no-env:review_changes_requested:111111111111:510578823b44",
+      "originalEventTime": "2026-11-29T10:05:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `review_changes_requested` at `2026-11-29T10:05:00Z` (`sha256:510578823b443e6a\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `review=changes_requested`\n- **Summary:** Reviewer requested stricter rollback verification.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n"
+    },
+    "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab": {
+      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
+      "idempotencyKey": "example-org/example-service:42:no-env:checks_passed:222222222222:40145cbe36e2",
+      "originalEventTime": "2026-11-29T10:15:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `checks_passed` at `2026-11-29T10:15:00Z` (`sha256:40145cbe36e26b53\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `validation=passed`\n- **Summary:** Required CI checks passed on updated commit.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90001\n"
+    },
+    "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4": {
+      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
+      "idempotencyKey": "example-org/example-service:42:no-env:review_approved:222222222222:45d637f11a53",
+      "originalEventTime": "2026-11-29T10:18:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `review_approved` at `2026-11-29T10:18:00Z` (`sha256:45d637f11a53684e\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`open`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `review=approved`\n- **Summary:** Code review approved on verified commit.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=False, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/pull/42\n"
+    },
+    "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990": {
+      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
+      "idempotencyKey": "example-org/example-service:42:no-env:pr_merged:222222222222:850275c27b85",
+      "originalEventTime": "2026-11-29T10:20:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `pr_body_trailer`)\n- **Event:** `pr_merged` at `2026-11-29T10:20:00Z` (`sha256:850275c27b850e93\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Pull Request:** [#42](https://github.com/example-org/example-service/pull/42) (`merged`, branch `feat/ipw-9001-staging-health` -> `main`)\n- **Recorded facts:** `code=merged`\n- **Summary:** Squash-merged to main; work-item linkage carried forward automatically.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/commit/2222222222222222222222222222222222222222\n"
+    },
+    "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51": {
+      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:deployment_succeeded:222222222222:fde7b5b19ae2",
+      "originalEventTime": "2026-11-29T10:25:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `deployment_succeeded` at `2026-11-29T10:25:00Z` (`sha256:fde7b5b19ae2ad56\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-101`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `deployment=succeeded`\n- **Summary:** Deployed immutable tested artifact to test-staging.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=False, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90002\n"
+    },
+    "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b": {
+      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_passed:222222222222:cced77ea53c7",
+      "originalEventTime": "2026-11-29T10:30:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `hosted_verification_passed` at `2026-11-29T10:30:00Z` (`sha256:cced77ea53c731b1\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-101`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `verification=passed`\n- **Summary:** Hosted staging synthetic journey, restart, and isolation checks passed (workItemDone remains false until explicit acceptance).\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90003\n"
+    },
+    "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939": {
+      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:hosted_verification_failed:222222222222:46fdb7e1f87a",
+      "originalEventTime": "2026-11-29T10:40:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `hosted_verification_failed` at `2026-11-29T10:40:00Z` (`sha256:46fdb7e1f87a6afd\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `2222222222`\n- **Environment:** `test-staging` (deployment: `dep-synth-102`)\n- **Artifact:** `example-service-oci` (`sha256:bbbbbbbbbbbb\u2026`, prior `sha256:aaaaaaaaaaaa\u2026`)\n- **Recorded facts:** `verification=failed`\n- **Summary:** Simulated synthetic staging probe detected regression; initiating rollback.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90004\n"
+    },
+    "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2": {
+      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
+      "idempotencyKey": "example-org/example-service:no-pr:test-staging:rollback_completed:111111111111:6cb24fad5171",
+      "originalEventTime": "2026-11-29T10:45:00Z",
+      "status": "DRY_RUN_READY",
+      "attempts": 1,
+      "lastError": null,
+      "externalJiraWriteExecuted": false,
+      "previewSummary": "### Work-Item Progress Update Preview **[SYNTHETIC]**\n\n> External Jira synchronization is **disabled (not configured)** \u2014 dry-run preview only.\n\n- **Work items:** `IPW-9001` (source: `commit_trailers`)\n- **Event:** `rollback_completed` at `2026-11-29T10:45:00Z` (`sha256:6cb24fad517105df\u2026`)\n- **Repository / Commit:** `example-org/example-service` @ `1111111111`\n- **Environment:** `test-staging` (deployment: `dep-synth-103`)\n- **Artifact:** `example-service-oci` (`sha256:aaaaaaaaaaaa\u2026`, prior `sha256:bbbbbbbbbbbb\u2026`)\n- **Recorded facts:** `deployment=rolled_back, verification=passed`\n- **Summary:** Rolled back test-staging to retained prior verified artifact and re-verified health.\n- **Aggregate (IPW-9001):** linkedPRs=1, allMerged=True, readyForAcceptanceReview=True, workItemDone=False\n- **Evidence links:** https://github.com/example-org/example-service/actions/runs/90005\n"
+    }
+  },
+  "auditLog": [
+    {
+      "eventId": "sha256:a920e4e6a3cd9c99aa23c0a2cec211b1a1199e620bbb35dd3e353249ee168e14",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service#42:code=draft"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:00:00Z"
+    },
+    {
+      "eventId": "sha256:510578823b443e6af7ee890ccc69abdf4bc5a3717a3630c54d0c65913180f41b",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service#42:review=changes_requested"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:05:00Z"
+    },
+    {
+      "eventId": "sha256:40145cbe36e26b532818f6f520dfa1034b949a78750b7541d9290474f7a776ab",
+      "status": "stale_ignored_for_state",
+      "applied": [],
+      "staleIgnored": [
+        "IPW-9001:example-org/example-service#42:validation-commit-mismatch"
+      ],
+      "eventTime": "2026-11-29T10:15:00Z"
+    },
+    {
+      "eventId": "sha256:45d637f11a53684eb77c696043888996228e692b5369dd4f5e25af3a1bc799c4",
+      "status": "stale_ignored_for_state",
+      "applied": [],
+      "staleIgnored": [
+        "IPW-9001:example-org/example-service#42:review-commit-mismatch"
+      ],
+      "eventTime": "2026-11-29T10:18:00Z"
+    },
+    {
+      "eventId": "sha256:850275c27b850e93e815f32d802f5858f0d1098927ef14a9da8a708f498be990",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service#42:code=merged"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:20:00Z"
+    },
+    {
+      "eventId": "sha256:fde7b5b19ae2ad56286bb3388f8391da91d1d10ee8211ff021de829b4aad5f51",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service:test-staging:deployment=succeeded"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:25:00Z"
+    },
+    {
+      "eventId": "sha256:cced77ea53c731b1a6656134232b276882dedb65925a67ae028f1523bec5305b",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service:test-staging:verification=passed"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:30:00Z"
+    },
+    {
+      "eventId": "sha256:46fdb7e1f87a6afd049f184bb6b4d29ba2925d3d5f49f7c26c87412d563fa939",
+      "status": "stale_ignored_for_state",
+      "applied": [],
+      "staleIgnored": [
+        "IPW-9001:example-org/example-service:test-staging:verification-revision-mismatch"
+      ],
+      "eventTime": "2026-11-29T10:40:00Z"
+    },
+    {
+      "eventId": "sha256:6cb24fad517105df67d8c0401e67f0d3402bf805fceecb11b7e6d6482781c3b2",
+      "status": "applied",
+      "applied": [
+        "IPW-9001:example-org/example-service:test-staging:deployment=rolled_back",
+        "IPW-9001:example-org/example-service:test-staging:verification=passed"
+      ],
+      "staleIgnored": [],
+      "eventTime": "2026-11-29T10:45:00Z"
+    }
+  ]
 }
