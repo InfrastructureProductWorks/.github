@@ -633,8 +633,6 @@ jobs:
                   if not source_event_time:
                       source_event_time = mpr.get("merged_at") or head_commit.get("timestamp") or ""
                   event_type = "pr_merged"
-              elif not source_event_time:
-                  source_event_time = head_commit.get("timestamp") or ""
               summary = summary or (
                   f"PR #{pr_obj['number']} merged into {default_branch} at {commit_sha[:10]}"
                   if pr_obj
@@ -658,8 +656,32 @@ jobs:
                   "sourceRevision": commit_sha,
               }
 
-          # Normalize deterministic source timestamp; use immutable workflow run created_at for
-          # manual/verification/rollback/acceptance events instead of older commit committer dates.
+          # Normalize deterministic source timestamp; use the immutable capture job/run timestamp
+          # for explicit deployment/verification/rollback/acceptance events instead of older commit dates.
+          if not source_event_time:
+              jobs_res = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/runs/{os.environ['GH_RUN_ID']}/jobs?per_page=100"],
+                  capture_output=True, text=True,
+              )
+              if jobs_res.returncode == 0 and jobs_res.stdout.strip():
+                  try:
+                      jobs_list = (json.loads(jobs_res.stdout) or {}).get("jobs") or []
+                      active_capture_jobs = [
+                          j for j in jobs_list
+                          if isinstance(j, dict)
+                          and "capture-progress" in str(j.get("name", "")).lower()
+                          and j.get("started_at")
+                      ]
+                      if active_capture_jobs:
+                          latest_job = max(
+                              active_capture_jobs,
+                              key=lambda j: (str(j.get("started_at") or ""), int(j.get("id") or 0)),
+                          )
+                          source_event_time = str(latest_job["started_at"])
+                          if seq == 0 and isinstance(latest_job.get("id"), int):
+                              seq = int(latest_job["id"])
+                  except json.JSONDecodeError:
+                      pass
           if not source_event_time:
               run_res = subprocess.run(
                   ["gh", "api", f"repos/{repo}/actions/runs/{os.environ['GH_RUN_ID']}"],
@@ -667,7 +689,7 @@ jobs:
               )
               if run_res.returncode == 0 and run_res.stdout.strip():
                   run_json = json.loads(run_res.stdout)
-                  source_event_time = run_json.get("created_at") or ""
+                  source_event_time = run_json.get("updated_at") or run_json.get("created_at") or ""
           if not source_event_time:
               _skip("Deterministic source event timestamp unavailable; supply inputs.event_time explicitly.")
           event_time_utc = normalize_utc_timestamp(source_event_time)
