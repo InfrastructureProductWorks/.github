@@ -877,11 +877,39 @@ class WorkItemProgressTests(unittest.TestCase):
                 default_branch="main",
             )
         )
-        # Reject cancelled or in-progress producing runs
-        self.assertFalse(
+        # Trusted per-run capture whose sibling reconcile-ledger job was concurrency-cancelled or is still queued is accepted
+        self.assertTrue(
             is_trusted_artifact_provenance(
                 artifact=base_artifact,
                 producing_run={**trusted_run, "status": "completed", "conclusion": "cancelled"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        self.assertTrue(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "status": "in_progress", "conclusion": None},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject timed_out or queued producing runs
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "status": "completed", "conclusion": "timed_out"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "status": "queued", "conclusion": None},
                 expected_repo=SYNTHETIC_REPO,
                 expected_workflow_id=777,
                 default_branch="main",

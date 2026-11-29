@@ -89,9 +89,8 @@ jobs:
   capture-progress:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    concurrency:
-      group: ipw-work-item-progress-${{ github.repository }}
-      cancel-in-progress: false
+    outputs:
+      emitted: ${{ steps.emit.outputs.emitted }}
     steps:
       - name: Checkout trusted org progress helper only
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -190,10 +189,16 @@ jobs:
           # Authenticate producing workflow runs newest-first so untrusted fork artifacts cannot crowd out trusted ones
           candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
           run_cache: dict[int, dict] = {}
-          trusted_artifacts = []
+          trusted_ledgers = []
+          trusted_per_run = []
           rejected_untrusted = 0
           for art in candidates:
-              if len(trusted_artifacts) >= 20:
+              is_ledger = str(art.get("name", "")) == "work-item-progress-ledger"
+              if is_ledger and len(trusted_ledgers) >= 5:
+                  continue
+              if not is_ledger and len(trusted_per_run) >= 45:
+                  continue
+              if len(trusted_ledgers) >= 5 and len(trusted_per_run) >= 45:
                   break
               art_wr = art.get("workflow_run") or {}
               wr_id = art_wr.get("id")
@@ -230,9 +235,15 @@ jobs:
               ):
                   rejected_untrusted += 1
                   continue
-              trusted_artifacts.append(art)
+              if is_ledger:
+                  trusted_ledgers.append(art)
+              else:
+                  trusted_per_run.append(art)
 
-          trusted_artifacts.reverse()
+          trusted_artifacts = sorted(
+              trusted_ledgers + trusted_per_run,
+              key=lambda a: a.get("created_at", ""),
+          )
           merged_count = 0
           for art in trusted_artifacts:
               dl = subprocess.run(
@@ -873,13 +884,240 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+  reconcile-ledger:
+    needs: capture-progress
+    if: needs.capture-progress.outputs.emitted == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: ipw-work-item-progress-reconcile-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      - name: Checkout trusted org progress helper only
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: InfrastructureProductWorks/.github
+          ref: ${{ inputs.helper_ref }}
+          path: .ipw-progress-helper
+          persist-credentials: false
+
+      - name: Download current run immutable progress artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: work-item-progress-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/current-run
+
+      - name: Losslessly reconcile authenticated ledger and per-run artifacts
+        id: reconcile
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/reconciled-ledger
+          python3 - <<'PY'
+          import io, json, os, subprocess, sys, zipfile
+          from pathlib import Path
+          sys.path.insert(0, ".ipw-progress-helper/scripts")
+          from work_item_progress import ProgressLedger, is_trusted_artifact_provenance
+          from jira_progress_adapter import DryRunProgressAdapter
+
+          repo = os.environ["GH_REPOSITORY"]
+          run_id = int(os.environ["GH_RUN_ID"])
+          default_branch = os.environ.get("GH_DEFAULT_BRANCH", "").strip() or None
+          out_dir = Path("artifacts/reconciled-ledger")
+          ledger = ProgressLedger()
+
+          def defer_reconcile(reason: str) -> None:
+              print(f"Deferring reconciled ledger publication: {reason}", file=sys.stderr)
+              with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+                  fh.write("reconcile_ok=false\n")
+              summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary_path:
+                  with Path(summary_path).open("a", encoding="utf-8") as fh:
+                      fh.write(
+                          "### Reconciled Ledger Publication Deferred\n\n"
+                          f"- **Reason:** {reason}\n"
+                          "- **Action:** Retained per-run event artifact safely; skipped publishing `work-item-progress-ledger` to avoid writing an incomplete ledger.\n"
+                      )
+              sys.exit(0)
+
+          current_event_path = Path("artifacts/current-run/event.json")
+          if not current_event_path.is_file():
+              defer_reconcile("current run artifact is missing event.json")
+          try:
+              current_event = json.loads(current_event_path.read_text(encoding="utf-8"))
+          except json.JSONDecodeError as exc:
+              defer_reconcile(f"invalid current run event.json: {exc}")
+          if not isinstance(current_event, dict):
+              defer_reconcile("malformed current run event.json")
+          ledger.merge_events([current_event])
+
+          cur_res = subprocess.run(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"],
+              capture_output=True, text=True,
+          )
+          if cur_res.returncode != 0 or not cur_res.stdout.strip():
+              defer_reconcile(f"failed to query current workflow run {run_id} (rc={cur_res.returncode})")
+          try:
+              cur_json = json.loads(cur_res.stdout)
+          except json.JSONDecodeError as exc:
+              defer_reconcile(f"invalid JSON from current workflow run {run_id}: {exc}")
+          if not isinstance(cur_json, dict) or not isinstance(cur_json.get("workflow_id"), int):
+              defer_reconcile(f"missing trusted integer workflow_id on current workflow run {run_id}")
+          current_workflow_id = cur_json["workflow_id"]
+          if not default_branch:
+              default_branch = (cur_json.get("repository") or {}).get("default_branch") or None
+
+          seen_ids = set()
+          candidates = []
+          for query in (
+              f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
+              f"repos/{repo}/actions/artifacts?per_page=100",
+          ):
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", query],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  defer_reconcile(f"failed to list repository artifacts via {query} (rc={res.returncode})")
+              try:
+                  pages = json.loads(res.stdout)
+              except json.JSONDecodeError as exc:
+                  defer_reconcile(f"invalid JSON listing repository artifacts via {query}: {exc}")
+              page_list = pages if isinstance(pages, list) else ([pages] if isinstance(pages, dict) else None)
+              if page_list is None:
+                  defer_reconcile(f"unexpected artifact listing payload shape from {query}")
+              for page in page_list:
+                  if not isinstance(page, dict) or not isinstance(page.get("artifacts", []), list):
+                      defer_reconcile(f"malformed artifact listing page from {query}")
+                  for a in page.get("artifacts", []):
+                      if not isinstance(a, dict):
+                          continue
+                      aid = a.get("id")
+                      aname = str(a.get("name", ""))
+                      if aid in seen_ids or a.get("expired", False):
+                          continue
+                      if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
+                          seen_ids.add(aid)
+                          candidates.append(a)
+
+          candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+          run_cache: dict[int, dict] = {}
+          trusted_ledgers = []
+          trusted_per_run = []
+          rejected_untrusted = 0
+          for art in candidates:
+              is_ledger = str(art.get("name", "")) == "work-item-progress-ledger"
+              if is_ledger and len(trusted_ledgers) >= 5:
+                  continue
+              if not is_ledger and len(trusted_per_run) >= 45:
+                  continue
+              if len(trusted_ledgers) >= 5 and len(trusted_per_run) >= 45:
+                  break
+              art_wr = art.get("workflow_run") or {}
+              wr_id = art_wr.get("id")
+              if not isinstance(wr_id, int):
+                  rejected_untrusted += 1
+                  continue
+              if wr_id == run_id:
+                  continue
+              if (
+                  art_wr.get("repository_id") is not None
+                  and art_wr.get("head_repository_id") is not None
+                  and art_wr.get("head_repository_id") != art_wr.get("repository_id")
+              ):
+                  rejected_untrusted += 1
+                  continue
+              if wr_id not in run_cache:
+                  r_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/actions/runs/{wr_id}"],
+                      capture_output=True, text=True,
+                  )
+                  if r_res.returncode != 0 or not r_res.stdout.strip():
+                      defer_reconcile(f"failed to query producing workflow run {wr_id} for artifact {art.get('id')} (rc={r_res.returncode})")
+                  try:
+                      r_json = json.loads(r_res.stdout)
+                  except json.JSONDecodeError as exc:
+                      defer_reconcile(f"invalid JSON from producing workflow run {wr_id}: {exc}")
+                  if not isinstance(r_json, dict):
+                      defer_reconcile(f"unexpected payload from producing workflow run {wr_id}")
+                  run_cache[wr_id] = r_json
+              if not is_trusted_artifact_provenance(
+                  artifact=art,
+                  producing_run=run_cache[wr_id],
+                  expected_repo=repo,
+                  expected_workflow_id=current_workflow_id,
+                  default_branch=default_branch,
+              ):
+                  rejected_untrusted += 1
+                  continue
+              if is_ledger:
+                  trusted_ledgers.append(art)
+              else:
+                  trusted_per_run.append(art)
+
+          trusted_artifacts = sorted(
+              trusted_ledgers + trusted_per_run,
+              key=lambda a: a.get("created_at", ""),
+          )
+          merged_count = 0
+          for art in trusted_artifacts:
+              dl = subprocess.run(
+                  ["gh", "api", f"repos/{repo}/actions/artifacts/{art['id']}/zip"],
+                  capture_output=True,
+              )
+              if dl.returncode != 0 or not dl.stdout:
+                  defer_reconcile(f"failed to download trusted artifact {art['id']} ({art.get('name')}) (rc={dl.returncode})")
+              try:
+                  with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
+                      names = zf.namelist()
+                      if "ledger.json" in names:
+                          data = json.loads(zf.read("ledger.json").decode("utf-8"))
+                          if not isinstance(data, dict) or not isinstance(data.get("events"), list):
+                              defer_reconcile(f"malformed ledger.json in trusted artifact {art['id']}")
+                          scoped = [
+                              ev for ev in data["events"]
+                              if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == repo.lower()
+                          ]
+                          merged_count += ledger.merge_events(scoped)
+                      elif "event.json" in names:
+                          ev = json.loads(zf.read("event.json").decode("utf-8"))
+                          if not isinstance(ev, dict):
+                              defer_reconcile(f"malformed event.json in trusted artifact {art['id']}")
+                          if str(ev.get("repository", "")).lower() == repo.lower():
+                              merged_count += ledger.merge_events([ev])
+                      else:
+                          defer_reconcile(f"trusted artifact {art['id']} contained neither ledger.json nor event.json")
+              except (zipfile.BadZipFile, KeyError, UnicodeDecodeError, json.JSONDecodeError, OSError) as exc:
+                  defer_reconcile(f"failed to parse trusted artifact {art['id']}: {exc}")
+
+          adapter = DryRunProgressAdapter()
+          ledger.deliver_pending(adapter)
+          ledger.save(out_dir / "ledger.json")
+          with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+              for ev in ledger.state["events"]:
+                  fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
+          preview_md = adapter.render_markdown_preview(current_event, ledger.state["workItems"])
+          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as fh:
+              fh.write("reconcile_ok=true\n")
+          print(
+              f"Published reconciled ledger with {len(ledger.state['events'])} total events "
+              f"({merged_count} merged from {len(trusted_artifacts)} prior authenticated artifacts, "
+              f"rejected {rejected_untrusted} unauthenticated/untrusted)."
+          )
+          PY
+
       - name: Persist accumulated ledger artifact for subsequent runs
-        if: steps.emit.outputs.emitted == 'true'
+        if: steps.reconcile.outputs.reconcile_ok == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: work-item-progress-ledger
           path: |
-            artifacts/work-item-progress/ledger.json
-            artifacts/work-item-progress/events.jsonl
+            artifacts/reconciled-ledger/ledger.json
+            artifacts/reconciled-ledger/events.jsonl
           if-no-files-found: error
           retention-days: 90

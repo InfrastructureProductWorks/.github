@@ -364,9 +364,13 @@ def is_trusted_artifact_provenance(
     if ev == "pull_request":
         return False
     run_status = (producing_run.get("status") or "completed").lower()
-    if run_status != "completed":
-        return False
-    if (producing_run.get("conclusion") or "").lower() not in ("success", "failure"):
+    if run_status == "completed":
+        if (producing_run.get("conclusion") or "").lower() not in ("success", "failure", "cancelled"):
+            return False
+    elif run_status == "in_progress":
+        if producing_run.get("conclusion") not in (None, ""):
+            return False
+    else:
         return False
     run_repo = (producing_run.get("repository") or {}).get("full_name") or ""
     if run_repo.lower() != expected_repo.lower():
