@@ -360,7 +360,9 @@ jobs:
                       event_type = {
                           "approved": "review_approved",
                           "changes_requested": "review_changes_requested",
-                      }.get(rstate, "review_requested")
+                      }.get(rstate, "")
+                      if not event_type:
+                          _skip(f"Non-decisional pull_request_review state {rstate!r}; preserving existing review status.")
                   elif action == "converted_to_draft":
                       event_type = "pr_drafted"
                   elif action == "ready_for_review":
@@ -518,7 +520,12 @@ jobs:
                       "success": "deployment_succeeded",
                       "failure": "deployment_failed",
                       "error": "deployment_failed",
-                  }.get(st, "deployment_started")
+                      "in_progress": "deployment_started",
+                      "queued": "deployment_started",
+                      "pending": "deployment_started",
+                  }.get(st, "")
+                  if not event_type:
+                      _skip(f"Non-active deployment_status state {st!r}; preserving current deployment state.")
               summary = summary or dst.get("description") or f"Deployment {event_type} for {env_name}"
           elif ev_name == "push":
               head_commit = payload.get("head_commit") or {}
