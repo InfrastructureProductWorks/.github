@@ -318,13 +318,71 @@ def assert_trusted_publish_context(
     head_repo: str | None,
     base_repo: str,
     is_fork: bool = False,
+    require_head_repo: bool = False,
 ) -> None:
-    """Deny privileged publication from untrusted forked PRs."""
-    if is_fork or (head_repo and head_repo != base_repo):
+    """Deny privileged publication from untrusted forked or missing-head PR contexts."""
+    if require_head_repo and not head_repo:
+        raise UnauthorizedPublishError(
+            f"Refusing privileged progress publication with missing/deleted head repository into {base_repo!r} "
+            f"(event={event_name})"
+        )
+    if is_fork or (head_repo and head_repo.lower() != base_repo.lower()):
         raise UnauthorizedPublishError(
             f"Refusing privileged progress publication from forked/external head {head_repo!r} into {base_repo!r} "
             f"(event={event_name})"
         )
+
+
+TRUSTED_DEFAULT_BRANCH_CALLER_EVENTS = frozenset({"workflow_dispatch", "deployment_status", "push"})
+
+
+def is_trusted_artifact_provenance(
+    *,
+    artifact: dict[str, Any],
+    producing_run: dict[str, Any] | None,
+    expected_repo: str,
+    expected_workflow_id: int | None,
+    default_branch: str | None = None,
+) -> bool:
+    """Authenticate that a retained ledger artifact was produced by a trusted workflow run in expected_repo."""
+    if not isinstance(expected_workflow_id, int) or expected_workflow_id <= 0:
+        return False
+    if not isinstance(artifact, dict) or not isinstance(producing_run, dict):
+        return False
+    if artifact.get("expired", False):
+        return False
+    art_wr = artifact.get("workflow_run")
+    if not isinstance(art_wr, dict) or not isinstance(art_wr.get("id"), int):
+        return False
+    if producing_run.get("id") != art_wr.get("id"):
+        return False
+    repo_id = art_wr.get("repository_id")
+    head_repo_id = art_wr.get("head_repository_id")
+    if repo_id is not None and head_repo_id is not None and head_repo_id != repo_id:
+        return False
+    ev = (producing_run.get("event") or "").lower()
+    if ev == "pull_request":
+        return False
+    if (producing_run.get("conclusion") or "").lower() != "success":
+        return False
+    run_repo = (producing_run.get("repository") or {}).get("full_name") or ""
+    if run_repo.lower() != expected_repo.lower():
+        return False
+    head_repo_obj = producing_run.get("head_repository")
+    if not isinstance(head_repo_obj, dict):
+        return False
+    if head_repo_obj.get("fork", False):
+        return False
+    head_full = head_repo_obj.get("full_name") or ""
+    if head_full.lower() != expected_repo.lower():
+        return False
+    same_workflow = producing_run.get("workflow_id") == expected_workflow_id
+    trusted_default_caller = (
+        bool(default_branch)
+        and producing_run.get("head_branch") == default_branch
+        and ev in TRUSTED_DEFAULT_BRANCH_CALLER_EVENTS
+    )
+    return same_workflow or trusted_default_caller
 
 
 def _facts_for_event(event_type: str, acceptance_outcome: str | None = None) -> dict[str, str | None]:

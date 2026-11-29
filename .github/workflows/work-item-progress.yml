@@ -105,6 +105,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           mkdir -p artifacts/work-item-progress
@@ -112,39 +114,91 @@ jobs:
           import io, json, os, subprocess, sys, zipfile
           from pathlib import Path
           sys.path.insert(0, ".ipw-progress-helper/scripts")
-          from work_item_progress import ProgressLedger
+          from work_item_progress import ProgressLedger, is_trusted_artifact_provenance
 
           repo = os.environ["GH_REPOSITORY"]
+          run_id = os.environ["GH_RUN_ID"]
+          default_branch = os.environ.get("GH_DEFAULT_BRANCH", "").strip() or None
           out_dir = Path("artifacts/work-item-progress")
           ledger = ProgressLedger()
 
-          # Reconcile rolling ledgers via server-side name filter + paginated per-run snapshots so unrelated artifacts never hide progress
+          # Determine current trusted workflow_id; fail closed if unavailable
+          cur_res = subprocess.run(
+              ["gh", "api", f"repos/{repo}/actions/runs/{run_id}"],
+              capture_output=True, text=True,
+          )
+          current_workflow_id = None
+          if cur_res.returncode == 0 and cur_res.stdout.strip():
+              cur_json = json.loads(cur_res.stdout)
+              if isinstance(cur_json.get("workflow_id"), int):
+                  current_workflow_id = cur_json["workflow_id"]
+              if not default_branch:
+                  default_branch = (cur_json.get("repository") or {}).get("default_branch") or None
+
           seen_ids = set()
           candidates = []
-          for query in (
-              f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
-              f"repos/{repo}/actions/artifacts?per_page=100",
-          ):
-              res = subprocess.run(
-                  ["gh", "api", "--paginate", "--slurp", query],
-                  capture_output=True, text=True,
-              )
-              if res.returncode != 0 or not res.stdout.strip():
+          if current_workflow_id is not None:
+              for query in (
+                  f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
+                  f"repos/{repo}/actions/artifacts?per_page=100",
+              ):
+                  res = subprocess.run(
+                      ["gh", "api", "--paginate", "--slurp", query],
+                      capture_output=True, text=True,
+                  )
+                  if res.returncode != 0 or not res.stdout.strip():
+                      continue
+                  pages = json.loads(res.stdout)
+                  for page in (pages if isinstance(pages, list) else [pages]):
+                      for a in (page.get("artifacts", []) if isinstance(page, dict) else []):
+                          aid = a.get("id")
+                          aname = str(a.get("name", ""))
+                          if aid in seen_ids or a.get("expired", False):
+                              continue
+                          if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
+                              seen_ids.add(aid)
+                              candidates.append(a)
+
+          # Authenticate producing workflow runs newest-first so untrusted fork artifacts cannot crowd out trusted ones
+          candidates.sort(key=lambda a: a.get("created_at", ""), reverse=True)
+          run_cache: dict[int, dict | None] = {}
+          trusted_artifacts = []
+          rejected_untrusted = 0
+          for art in candidates:
+              if len(trusted_artifacts) >= 20:
+                  break
+              art_wr = art.get("workflow_run") or {}
+              wr_id = art_wr.get("id")
+              if not isinstance(wr_id, int):
+                  rejected_untrusted += 1
                   continue
-              pages = json.loads(res.stdout)
-              for page in (pages if isinstance(pages, list) else [pages]):
-                  for a in (page.get("artifacts", []) if isinstance(page, dict) else []):
-                      aid = a.get("id")
-                      aname = str(a.get("name", ""))
-                      if aid in seen_ids or a.get("expired", False):
-                          continue
-                      if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
-                          seen_ids.add(aid)
-                          candidates.append(a)
-          candidates.sort(key=lambda a: a.get("created_at", ""))
-          # Merge up to the 20 most recent matching artifacts losslessly (deduped by eventId)
+              if (
+                  art_wr.get("repository_id") is not None
+                  and art_wr.get("head_repository_id") is not None
+                  and art_wr.get("head_repository_id") != art_wr.get("repository_id")
+              ):
+                  rejected_untrusted += 1
+                  continue
+              if wr_id not in run_cache:
+                  r_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/actions/runs/{wr_id}"],
+                      capture_output=True, text=True,
+                  )
+                  run_cache[wr_id] = json.loads(r_res.stdout) if (r_res.returncode == 0 and r_res.stdout.strip()) else None
+              if not is_trusted_artifact_provenance(
+                  artifact=art,
+                  producing_run=run_cache[wr_id],
+                  expected_repo=repo,
+                  expected_workflow_id=current_workflow_id,
+                  default_branch=default_branch,
+              ):
+                  rejected_untrusted += 1
+                  continue
+              trusted_artifacts.append(art)
+
+          trusted_artifacts.reverse()
           merged_count = 0
-          for art in candidates[-20:]:
+          for art in trusted_artifacts:
               dl = subprocess.run(
                   ["gh", "api", f"repos/{repo}/actions/artifacts/{art['id']}/zip"],
                   capture_output=True,
@@ -155,17 +209,25 @@ jobs:
                   with zipfile.ZipFile(io.BytesIO(dl.stdout)) as zf:
                       if "ledger.json" in zf.namelist():
                           data = json.loads(zf.read("ledger.json").decode("utf-8"))
-                          merged_count += ledger.merge_events(data.get("events", []))
+                          scoped = [
+                              ev for ev in data.get("events", [])
+                              if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == repo.lower()
+                          ]
+                          merged_count += ledger.merge_events(scoped)
                       elif "event.json" in zf.namelist():
                           ev = json.loads(zf.read("event.json").decode("utf-8"))
-                          merged_count += ledger.merge_events([ev])
+                          if isinstance(ev, dict) and str(ev.get("repository", "")).lower() == repo.lower():
+                              merged_count += ledger.merge_events([ev])
               except Exception:
                   continue
           ledger.save(out_dir / "ledger.json")
           with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
               for ev in ledger.state["events"]:
                   fh.write(json.dumps(ev, sort_keys=True, separators=(",", ":")) + "\n")
-          print(f"Reconciled {merged_count} unique prior progress events into accumulated ledger.")
+          print(
+              f"Reconciled {merged_count} unique prior progress events from {len(trusted_artifacts)} "
+              f"authenticated artifacts (rejected {rejected_untrusted} unauthenticated/untrusted)."
+          )
           PY
 
       - name: Generate versioned progress event and dry-run Jira preview
@@ -224,14 +286,16 @@ jobs:
 
           pr_data = payload.get("pull_request")
           if pr_data:
-              head_repo = (pr_data.get("head") or {}).get("repo", {}).get("full_name")
-              is_fork = bool((pr_data.get("head") or {}).get("repo", {}).get("fork", False))
+              head_repo_obj = (pr_data.get("head") or {}).get("repo") or {}
+              head_repo = head_repo_obj.get("full_name")
+              is_fork = bool(head_repo_obj.get("fork", False))
               try:
                   assert_trusted_publish_context(
                       event_name=ev_name,
                       head_repo=head_repo,
                       base_repo=repo,
                       is_fork=is_fork,
+                      require_head_repo=True,
                   )
               except UnauthorizedPublishError as exc:
                   _skip(f"Trust boundary: {exc}")
@@ -321,6 +385,52 @@ jobs:
               conclusion = (chk.get("conclusion") or "").lower()
               if status != "completed" or not conclusion:
                   _skip(f"{ev_name} is not yet completed (status={status!r}, conclusion={conclusion!r}).")
+              if ev_name == "workflow_run" or chk.get("head_repository") is not None:
+                  chk_head_obj = chk.get("head_repository") or {}
+                  try:
+                      assert_trusted_publish_context(
+                          event_name=ev_name,
+                          head_repo=chk_head_obj.get("full_name"),
+                          base_repo=repo,
+                          is_fork=bool(chk_head_obj.get("fork", False)),
+                          require_head_repo=True,
+                      )
+                  except UnauthorizedPublishError as exc:
+                      _skip(f"Trust boundary: {exc}")
+              chk_prs = chk.get("pull_requests") or []
+              if chk_prs:
+                  p0 = chk_prs[0]
+                  pnum = int(p0["number"])
+                  p_res = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pnum}"], capture_output=True, text=True)
+                  if p_res.returncode != 0 or not p_res.stdout.strip():
+                      _skip(f"Unable to verify trust context of associated PR #{pnum}; failing closed.")
+                  pdata = json.loads(p_res.stdout)
+                  p_head_obj = (pdata.get("head") or {}).get("repo") or {}
+                  try:
+                      assert_trusted_publish_context(
+                          event_name=ev_name,
+                          head_repo=p_head_obj.get("full_name"),
+                          base_repo=repo,
+                          is_fork=bool(p_head_obj.get("fork", False)),
+                          require_head_repo=True,
+                      )
+                  except UnauthorizedPublishError as exc:
+                      _skip(f"Trust boundary: {exc}")
+                  pr_title = pdata.get("title") or ""
+                  pr_body = pdata.get("body") or ""
+                  head_branch = (pdata.get("head") or {}).get("ref") or ""
+                  merged = bool(pdata.get("merged", False))
+                  draft = bool(pdata.get("draft", False))
+                  pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pdata.get("state") == "closed" else "open"))
+                  pr_obj = {
+                      "number": pnum,
+                      "url": pdata.get("html_url") or f"https://github.com/{repo}/pull/{pnum}",
+                      "title": pr_title,
+                      "headBranch": head_branch,
+                      "baseBranch": (pdata.get("base") or {}).get("ref") or "main",
+                      "mergeStrategy": "merge" if merged else None,
+                      "state": pr_state,
+                  }
               commit_sha = chk.get("head_sha") or sha
               if not source_event_time:
                   source_event_time = chk.get("completed_at") or chk.get("updated_at") or chk.get("created_at") or ""
@@ -332,7 +442,7 @@ jobs:
                   if conclusion not in ("success", "neutral", "skipped"):
                       event_type = "checks_failed"
                   else:
-                      # Aggregate all workflow runs & check-runs for this exact commit before recording checks_passed
+                      # Aggregate all trusted same-repo workflow runs & check-runs for this exact commit before recording checks_passed
                       any_failed = False
                       any_pending = False
                       runs_res = subprocess.run(
@@ -344,6 +454,9 @@ jobs:
                               for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else []):
                                   wname = (wr.get("name") or "").lower()
                                   if "work-item progress" in wname:
+                                      continue
+                                  wr_head = wr.get("head_repository") or {}
+                                  if wr_head.get("fork", False) or (wr_head.get("full_name") or "").lower() != repo.lower():
                                       continue
                                   if wr.get("status") != "completed":
                                       any_pending = True
@@ -369,28 +482,6 @@ jobs:
                           _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate checks_passed.")
                       else:
                           event_type = "checks_passed"
-              chk_prs = chk.get("pull_requests") or []
-              if chk_prs:
-                  p0 = chk_prs[0]
-                  pnum = int(p0["number"])
-                  p_res = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pnum}"], capture_output=True, text=True)
-                  if p_res.returncode == 0:
-                      pdata = json.loads(p_res.stdout)
-                      pr_title = pdata.get("title") or ""
-                      pr_body = pdata.get("body") or ""
-                      head_branch = (pdata.get("head") or {}).get("ref") or ""
-                      merged = bool(pdata.get("merged", False))
-                      draft = bool(pdata.get("draft", False))
-                      pr_state = "merged" if merged else ("draft" if draft else ("closed_unmerged" if pdata.get("state") == "closed" else "open"))
-                      pr_obj = {
-                          "number": pnum,
-                          "url": pdata.get("html_url") or f"https://github.com/{repo}/pull/{pnum}",
-                          "title": pr_title,
-                          "headBranch": head_branch,
-                          "baseBranch": (pdata.get("base") or {}).get("ref") or "main",
-                          "mergeStrategy": "merge" if merged else None,
-                          "state": pr_state,
-                      }
               summary = summary or f"{ev_name} `{chk.get('name', 'check')}` completed with conclusion `{conclusion}`."
           elif ev_name == "deployment_status":
               dep = payload.get("deployment") or {}
@@ -477,6 +568,18 @@ jobs:
                       assoc_prs = json.loads(p_res.stdout)
                       if isinstance(assoc_prs, list) and assoc_prs:
                           assoc = assoc_prs[0]
+                          if not assoc.get("merged_at"):
+                              a_head_obj = (assoc.get("head") or {}).get("repo") or {}
+                              try:
+                                  assert_trusted_publish_context(
+                                      event_name=ev_name,
+                                      head_repo=a_head_obj.get("full_name"),
+                                      base_repo=repo,
+                                      is_fork=bool(a_head_obj.get("fork", False)),
+                                      require_head_repo=True,
+                                  )
+                              except UnauthorizedPublishError as exc:
+                                  _skip(f"Trust boundary: {exc}")
                           pr_title = assoc.get("title") or pr_title
                           pr_body = assoc.get("body") or pr_body
                           head_branch = (assoc.get("head") or {}).get("ref") or head_branch

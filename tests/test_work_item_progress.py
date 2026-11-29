@@ -27,6 +27,7 @@ from work_item_progress import (  # noqa: E402
     build_progress_event,
     carry_linkage_from_pr_or_commit,
     extract_work_item_linkage,
+    is_trusted_artifact_provenance,
     normalize_utc_timestamp,
 )
 
@@ -756,6 +757,98 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(pr_slot["commitSha"], SYNTHETIC_COMMIT_2)
         self.assertEqual(pr_slot["facts"]["review"], "none")
         self.assertIsNone(pr_slot["reviewedCommitSha"])
+
+    def test_artifact_provenance_authentication_and_missing_head_denial(self) -> None:
+        base_artifact = {
+            "id": 1001,
+            "name": "work-item-progress-ledger",
+            "expired": False,
+            "workflow_run": {"id": 5001, "repository_id": 42, "head_repository_id": 42},
+        }
+        trusted_run = {
+            "id": 5001,
+            "workflow_id": 777,
+            "event": "pull_request_target",
+            "conclusion": "success",
+            "head_branch": "feat/ipw-500",
+            "repository": {"full_name": SYNTHETIC_REPO},
+            "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+        }
+        self.assertTrue(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run=trusted_run,
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Trusted default-branch reusable caller (e.g. hosted-staging-verify workflow_dispatch on main)
+        default_caller_run = {
+            **trusted_run,
+            "workflow_id": 888,
+            "event": "workflow_dispatch",
+            "head_branch": "main",
+        }
+        self.assertTrue(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run=default_caller_run,
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject fork PR artifact with mismatched head_repository_id / event=pull_request / fork=True
+        fork_artifact = {
+            **base_artifact,
+            "workflow_run": {"id": 5002, "repository_id": 42, "head_repository_id": 9999},
+        }
+        fork_run = {
+            **trusted_run,
+            "id": 5002,
+            "workflow_id": 999,
+            "event": "pull_request",
+            "head_repository": {"full_name": "attacker/example-service", "fork": True},
+        }
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=fork_artifact,
+                producing_run=fork_run,
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject same-repo pull_request event artifact even with same repo ID
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "event": "pull_request"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject unrelated workflow on non-default branch
+        self.assertFalse(
+            is_trusted_artifact_provenance(
+                artifact=base_artifact,
+                producing_run={**trusted_run, "workflow_id": 888, "event": "workflow_dispatch", "head_branch": "feat/x"},
+                expected_repo=SYNTHETIC_REPO,
+                expected_workflow_id=777,
+                default_branch="main",
+            )
+        )
+        # Reject missing/deleted head_repo when require_head_repo=True
+        with self.assertRaises(UnauthorizedPublishError):
+            assert_trusted_publish_context(
+                event_name="workflow_run",
+                head_repo=None,
+                base_repo=SYNTHETIC_REPO,
+                is_fork=False,
+                require_head_repo=True,
+            )
 
 
 if __name__ == "__main__":
