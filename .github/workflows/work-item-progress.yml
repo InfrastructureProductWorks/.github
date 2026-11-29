@@ -516,10 +516,26 @@ jobs:
                       all_runs.append(chk)
                   elif ev_name == "check_run" and chk.get("id") is not None and not any(c.get("id") == chk.get("id") for c in all_checks):
                       all_checks.append(chk)
+                  cur_run_id = int(os.environ["GH_RUN_ID"]) if os.environ.get("GH_RUN_ID", "").isdigit() else None
+                  cur_wf_id = None
+                  if cur_run_id is not None:
+                      cur_meta = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/actions/runs/{cur_run_id}"],
+                          capture_output=True, text=True,
+                      )
+                      if cur_meta.returncode == 0 and cur_meta.stdout.strip():
+                          try:
+                              wf_val = json.loads(cur_meta.stdout).get("workflow_id")
+                              if isinstance(wf_val, int):
+                                  cur_wf_id = wf_val
+                          except json.JSONDecodeError:
+                              pass
                   outcome = summarize_commit_validations(
                       workflow_runs=all_runs,
                       check_runs=all_checks,
                       expected_repo=repo,
+                      exclude_run_id=cur_run_id,
+                      exclude_workflow_id=cur_wf_id,
                   )
                   if outcome == "failed":
                       event_type = "checks_failed"
@@ -735,6 +751,34 @@ jobs:
           )
           if not linked["workItems"] and commit_msgs:
               linked = carry_linkage_from_pr_or_commit(merge_commit_message="\n".join(commit_msgs))
+
+          if env_obj is not None:
+              covered: list[str] = []
+              for msha in ledger.merged_commits_for_repo(repo):
+                  if msha == commit_sha:
+                      covered.append(msha)
+                      continue
+                  cmp_res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/compare/{msha}...{commit_sha}"],
+                      capture_output=True, text=True,
+                  )
+                  if cmp_res.returncode == 0 and cmp_res.stdout.strip():
+                      try:
+                          cmp_status = (json.loads(cmp_res.stdout).get("status") or "").lower()
+                          if cmp_status in ("ahead", "identical"):
+                              covered.append(msha)
+                      except json.JSONDecodeError:
+                          pass
+              if covered:
+                  env_obj["coveredCommits"] = covered
+                  if not linked["workItems"]:
+                      anc_items: list[str] = []
+                      for csha in covered:
+                          for wi in ledger.work_items_for_commit(repo, csha):
+                              if wi not in anc_items:
+                                  anc_items.append(wi)
+                      if anc_items:
+                          linked = extract_work_item_linkage(explicit_work_items=anc_items, allow_unlinked=True)
 
           event = build_progress_event(
               event_type=event_type,

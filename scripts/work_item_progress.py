@@ -390,15 +390,21 @@ def summarize_commit_validations(
     workflow_runs: list[dict[str, Any]],
     check_runs: list[dict[str, Any]],
     expected_repo: str,
+    exclude_run_id: int | None = None,
+    exclude_workflow_id: int | None = None,
 ) -> str:
     """Reduce commit workflow runs and check-runs using only the latest execution per workflow/context.
 
-    Returns 'failed', 'pending', or 'passed'. Historical failed runs superseded by a newer
-    passing run of the same workflow/event or check context do not poison current validation.
+    Excludes the capturing workflow run by exact run/workflow ID as well as progress helper names.
+    Returns 'failed', 'pending', or 'passed'.
     """
     latest_runs: dict[tuple[Any, str], tuple[tuple[int, int, str, int], dict[str, Any]]] = {}
     for wr in workflow_runs:
         if not isinstance(wr, dict):
+            continue
+        if exclude_run_id is not None and wr.get("id") == exclude_run_id:
+            continue
+        if exclude_workflow_id is not None and wr.get("workflow_id") == exclude_workflow_id:
             continue
         wname = (wr.get("name") or "").lower()
         if "work-item progress" in wname:
@@ -418,8 +424,12 @@ def summarize_commit_validations(
             latest_runs[wf_key] = (rank, wr)
 
     latest_checks: dict[tuple[Any, str], tuple[tuple[str, int], dict[str, Any]]] = {}
+    run_url_marker = f"/actions/runs/{exclude_run_id}" if exclude_run_id is not None else None
     for cr in check_runs:
         if not isinstance(cr, dict):
+            continue
+        details_url = str(cr.get("details_url") or "")
+        if run_url_marker and run_url_marker in details_url:
             continue
         cname = (cr.get("name") or "").lower()
         if "capture-progress" in cname or "work-item progress" in cname:
@@ -613,6 +623,17 @@ def build_progress_event(
             ),
             "url": eurl,
         }
+        raw_covered = environment.get("coveredCommits")
+        if raw_covered is not None:
+            if not isinstance(raw_covered, list):
+                raise ProgressError("environment.coveredCommits must be a list of 40-hex commit SHAs")
+            clean_covered: list[str] = []
+            for csha in raw_covered:
+                if not isinstance(csha, str) or SHA40_RE.fullmatch(csha) is None:
+                    raise ProgressError(f"invalid coveredCommit SHA: {csha!r}")
+                if csha not in clean_covered:
+                    clean_covered.append(csha)
+            clean_env["coveredCommits"] = clean_covered
 
     clean_links: list[str] = []
     for link in (evidence_links or []):
@@ -748,6 +769,19 @@ class ProgressLedger:
                 return deepcopy(ev["pr"])
         return None
 
+    def merged_commits_for_repo(self, repository: str) -> list[str]:
+        """Return unique merged PR commit SHAs recorded for repository."""
+        found: list[str] = []
+        for ev in self.state["events"]:
+            if (
+                ev.get("repository") == repository
+                and (ev.get("facts") or {}).get("code") == "merged"
+                and isinstance(ev.get("commitSha"), str)
+                and ev["commitSha"] not in found
+            ):
+                found.append(ev["commitSha"])
+        return found
+
     def merge_events(self, events: list[dict[str, Any]]) -> int:
         """Losslessly merge events from concurrent/prior ledgers, deduplicating by eventId."""
         added = 0
@@ -873,6 +907,7 @@ class ProgressLedger:
                 ev_art = event.get("artifact")
                 ev_art_digest = ev_art["digest"] if isinstance(ev_art, dict) else None
                 ev_dep_id = event["environment"].get("deploymentId")
+                ev_covered = list(event["environment"].get("coveredCommits") or [])
                 env_slot = record["environments"].setdefault(
                     env_key,
                     {
@@ -881,6 +916,7 @@ class ProgressLedger:
                         "commitSha": event["commitSha"],
                         "deploymentId": ev_dep_id,
                         "supersededDeploymentIds": [],
+                        "coveredCommits": [],
                         "artifact": deepcopy(ev_art) if ev_art is not None else None,
                         "verifiedCommitSha": None,
                         "verifiedArtifactDigest": None,
@@ -923,6 +959,12 @@ class ProgressLedger:
                             env_slot["deploymentId"] = ev_dep_id
                         elif candidate_changed:
                             env_slot["deploymentId"] = None
+                        if candidate_changed:
+                            env_slot["coveredCommits"] = list(ev_covered)
+                        else:
+                            for csha in ev_covered:
+                                if csha not in env_slot["coveredCommits"]:
+                                    env_slot["coveredCommits"].append(csha)
                         if ev_art is not None:
                             env_slot["artifact"] = deepcopy(ev_art)
                         elif candidate_changed:
@@ -982,6 +1024,9 @@ class ProgressLedger:
                                 env_slot["deploymentId"] = ev_dep_id
                             if ev_art is not None:
                                 env_slot["artifact"] = deepcopy(ev_art)
+                        for csha in ev_covered:
+                            if csha not in env_slot["coveredCommits"]:
+                                env_slot["coveredCommits"].append(csha)
                         env_slot["facts"]["verification"] = ver_val
                         env_slot["verifiedCommitSha"] = event["commitSha"]
                         env_slot["verifiedArtifactDigest"] = ev_art_digest or current_art_digest
@@ -1041,11 +1086,8 @@ class ProgressLedger:
                     return False
                 repo_latest = latest_merged_by_repo.get(env_rec["repository"])
                 if repo_latest is not None and dep_state != "rolled_back":
-                    dep_wm = env_rec["watermarks"].get("deployment")
-                    if dep_wm is not None:
-                        dep_key = (int(dep_wm.get("ns", 0)), int(dep_wm.get("seq", 0)))
-                        if env_rec["commitSha"] != repo_latest[1] and dep_key < repo_latest[0]:
-                            return False
+                    if env_rec["commitSha"] != repo_latest[1] and repo_latest[1] not in env_rec.get("coveredCommits", []):
+                        return False
                 return True
 
             any_env_verified = any(_env_verified_for_current(e) for e in envs)

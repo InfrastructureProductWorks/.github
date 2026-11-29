@@ -926,6 +926,29 @@ class WorkItemProgressTests(unittest.TestCase):
             summarize_commit_validations(workflow_runs=runs, check_runs=checks, expected_repo=SYNTHETIC_REPO),
             "passed",
         )
+        # Running capture workflow named 'CI' (no 'work-item progress' in name) is excluded by exact run/workflow ID
+        runs_with_self = runs + [{
+            "id": 999, "workflow_id": 55, "name": "CI", "event": "workflow_run",
+            "run_number": 9, "run_attempt": 1, "created_at": "2026-11-29T10:07:00Z",
+            "status": "in_progress", "conclusion": None,
+            "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+        }]
+        checks_with_self = checks + [{
+            "id": 998, "name": "CI / record", "app": {"id": 15368},
+            "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1234",
+            "started_at": "2026-11-29T10:07:00Z", "completed_at": None,
+            "status": "in_progress", "conclusion": None,
+        }]
+        self.assertEqual(
+            summarize_commit_validations(
+                workflow_runs=runs_with_self,
+                check_runs=checks_with_self,
+                expected_repo=SYNTHETIC_REPO,
+                exclude_run_id=999,
+                exclude_workflow_id=55,
+            ),
+            "passed",
+        )
         # If a different workflow (workflow_id 20) still failed on its latest run, aggregate is failed
         runs_with_other_fail = runs + [{
             "id": 103, "workflow_id": 20, "name": "Security", "event": "pull_request",
@@ -1121,31 +1144,57 @@ class WorkItemProgressTests(unittest.TestCase):
             work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
             pr={"number": 10, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/10", "title": "IPW-414", "headBranch": "feat/ipw-414", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
         ))
-        # Post-merge batched release at descendant commit B (deployed & verified after merge A) satisfies readiness
+        # Redeploying an unrelated/older commit WITHOUT coveredCommits proving it includes A must stay unready!
+        old_commit = "0" * 40
         ledger.ingest(build_progress_event(
-            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
-            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            event_type="deployment_succeeded", event_time="2026-11-29T10:02:00Z", sequence=2,
+            repository=SYNTHETIC_REPO, commit_sha=old_commit,
             work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
-            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+            environment={"name": "test-staging", "deploymentId": "dep-old-redeploy", "url": None},
         ))
         ledger.ingest(build_progress_event(
-            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:03:00Z", sequence=3,
+            repository=SYNTHETIC_REPO, commit_sha=old_commit,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-old-redeploy", "url": None},
+        ))
+        self.assertFalse(ledger.state["workItems"]["IPW-414"]["readyForAcceptanceReview"])
+
+        # Post-merge batched release at descendant commit B WITH ancestry-proven coveredCommits=[A] satisfies readiness
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=4,
             repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
             work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
-            environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},
+            environment={
+                "name": "test-staging",
+                "deploymentId": "dep-batch",
+                "url": None,
+                "coveredCommits": [SYNTHETIC_COMMIT_1],
+            },
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={
+                "name": "test-staging",
+                "deploymentId": "dep-batch",
+                "url": None,
+                "coveredCommits": [SYNTHETIC_COMMIT_1],
+            },
         ))
         self.assertTrue(ledger.state["workItems"]["IPW-414"]["readyForAcceptanceReview"])
 
         # A second PR merging at 10:15 invalidates readiness even if the pre-merge dep-batch is re-verified at 10:20
         commit_3 = "3" * 40
         ledger.ingest(build_progress_event(
-            event_type="pr_merged", event_time="2026-11-29T10:15:00Z", sequence=4,
+            event_type="pr_merged", event_time="2026-11-29T10:15:00Z", sequence=6,
             repository=SYNTHETIC_REPO, commit_sha=commit_3,
             work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
             pr={"number": 11, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/11", "title": "IPW-414 follow-up", "headBranch": "feat/ipw-414-2", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
         ))
         ledger.ingest(build_progress_event(
-            event_type="hosted_verification_passed", event_time="2026-11-29T10:20:00Z", sequence=5,
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:20:00Z", sequence=7,
             repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
             work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
             environment={"name": "test-staging", "deploymentId": "dep-batch", "url": None},

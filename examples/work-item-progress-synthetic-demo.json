@@ -504,6 +504,7 @@
           "supersededDeploymentIds": [
             "dep-synth-101"
           ],
+          "coveredCommits": [],
           "artifact": {
             "name": "example-service-oci",
             "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

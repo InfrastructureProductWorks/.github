@@ -108,7 +108,12 @@
       "properties": {
         "name": { "type": "string", "minLength": 1, "maxLength": 128 },
         "deploymentId": { "type": ["string", "null"], "maxLength": 128 },
-        "url": { "type": ["string", "null"], "pattern": "^https://" }
+        "url": { "type": ["string", "null"], "pattern": "^https://" },
+        "coveredCommits": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "uniqueItems": true
+        }
       }
     },
     "workItems": {
