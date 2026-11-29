@@ -771,14 +771,14 @@ jobs:
                           pass
               if covered:
                   env_obj["coveredCommits"] = covered
-                  if not linked["workItems"]:
-                      anc_items: list[str] = []
+                  if not os.environ.get("INPUT_WORK_ITEMS", "").strip():
+                      merged_items: list[str] = list(linked["workItems"])
                       for csha in covered:
                           for wi in ledger.work_items_for_commit(repo, csha):
-                              if wi not in anc_items:
-                                  anc_items.append(wi)
-                      if anc_items:
-                          linked = extract_work_item_linkage(explicit_work_items=anc_items, allow_unlinked=True)
+                              if wi not in merged_items:
+                                  merged_items.append(wi)
+                      if merged_items != linked["workItems"]:
+                          linked = extract_work_item_linkage(explicit_work_items=merged_items, allow_unlinked=True)
 
           event = build_progress_event(
               event_type=event_type,

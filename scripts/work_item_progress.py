@@ -1082,15 +1082,19 @@ class ProgressLedger:
                     return False
                 ver_wm = env_rec["watermarks"].get("verification") or {}
                 ver_key = (int(ver_wm.get("ns", 0)), int(ver_wm.get("seq", 0)))
-                if max_merge_key[0] >= 0 and ver_key < max_merge_key:
-                    return False
                 repo_latest = latest_merged_by_repo.get(env_rec["repository"])
-                if repo_latest is not None and dep_state != "rolled_back":
-                    if env_rec["commitSha"] != repo_latest[1] and repo_latest[1] not in env_rec.get("coveredCommits", []):
+                if repo_latest is not None:
+                    if ver_key < repo_latest[0]:
                         return False
+                    if dep_state != "rolled_back":
+                        if env_rec["commitSha"] != repo_latest[1] and repo_latest[1] not in env_rec.get("coveredCommits", []):
+                            return False
+                elif max_merge_key[0] >= 0 and ver_key < max_merge_key:
+                    return False
                 return True
 
-            any_env_verified = any(_env_verified_for_current(e) for e in envs)
+            verified_repos = {e["repository"] for e in envs if _env_verified_for_current(e)}
+            all_linked_repos_verified = bool(latest_merged_by_repo) and set(latest_merged_by_repo.keys()).issubset(verified_repos)
             any_env_unhealthy_or_pending = any(
                 e["facts"]["deployment"] in ("in_progress", "failed")
                 or e["facts"]["verification"] == "failed"
@@ -1118,7 +1122,7 @@ class ProgressLedger:
             record["readyForAcceptanceReview"] = (
                 all_merged
                 and not any_validation_failed
-                and any_env_verified
+                and all_linked_repos_verified
                 and not any_env_unhealthy_or_pending
             )
             record["workItemDone"] = (

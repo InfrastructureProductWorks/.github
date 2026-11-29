@@ -1201,6 +1201,71 @@ class WorkItemProgressTests(unittest.TestCase):
         ))
         self.assertFalse(ledger.state["workItems"]["IPW-414"]["readyForAcceptanceReview"])
 
+    def test_multi_repo_requires_verification_for_every_linked_repository(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-415 multi-repo verification coverage")
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository="example-org/repo-a", commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                pr={"number": 1, "url": "https://github.com/example-org/repo-a/pull/1", "title": "IPW-415 A", "headBranch": "feat/a", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+            ),
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:01:00Z", sequence=2,
+                repository="example-org/repo-b", commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                pr={"number": 2, "url": "https://github.com/example-org/repo-b/pull/2", "title": "IPW-415 B", "headBranch": "feat/b", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+            ),
+            # Verify ONLY repo-a after both merged
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=3,
+                repository="example-org/repo-a", commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-a", "url": None},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=4,
+                repository="example-org/repo-a", commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-a", "url": None},
+            ),
+            build_progress_event(
+                event_type="acceptance_recorded", event_time="2026-11-29T10:07:00Z", sequence=5,
+                repository="example-org/repo-a", commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                acceptance_outcome="accepted",
+            ),
+        ):
+            ledger.ingest(ev)
+        wi = ledger.state["workItems"]["IPW-415"]
+        self.assertTrue(wi["allLinkedPRsMerged"])
+        self.assertFalse(wi["readyForAcceptanceReview"])
+        self.assertFalse(wi["workItemDone"])
+
+        # Once repo-b is also deployed & verified and fresh acceptance is recorded, workItemDone becomes True
+        ledger.ingest(build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:10:00Z", sequence=6,
+            repository="example-org/repo-b", commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-b", "url": None},
+        ))
+        ledger.ingest(build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:11:00Z", sequence=7,
+            repository="example-org/repo-b", commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-b", "url": None},
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-415"]["readyForAcceptanceReview"])
+        self.assertFalse(ledger.state["workItems"]["IPW-415"]["workItemDone"])
+        ledger.ingest(build_progress_event(
+            event_type="acceptance_recorded", event_time="2026-11-29T10:12:00Z", sequence=8,
+            repository="example-org/repo-b", commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            acceptance_outcome="accepted",
+        ))
+        self.assertTrue(ledger.state["workItems"]["IPW-415"]["workItemDone"])
+
 
 if __name__ == "__main__":
     unittest.main()
