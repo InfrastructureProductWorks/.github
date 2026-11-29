@@ -462,7 +462,8 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertFalse(wi["readyForAcceptanceReview"])
         self.assertFalse(wi["workItemDone"])
 
-        # Once service-b#20 merges, explicit acceptance + all PRs merged + verified -> workItemDone=True
+        # Merging service-b#20 completes allLinkedPRsMerged, but prior verification/acceptance for service-a#10 alone
+        # must NOT mark the updated merged set readyForAcceptanceReview or workItemDone!
         ev_b_merge = build_progress_event(
             event_type="pr_merged",
             event_time="2026-11-29T10:15:00Z",
@@ -485,8 +486,42 @@ class WorkItemProgressTests(unittest.TestCase):
         ledger.ingest(ev_b_merge)
         wi_after = ledger.state["workItems"]["IPW-404"]
         self.assertTrue(wi_after["allLinkedPRsMerged"])
-        self.assertTrue(wi_after["readyForAcceptanceReview"])
-        self.assertTrue(wi_after["workItemDone"])
+        self.assertFalse(wi_after["readyForAcceptanceReview"])
+        self.assertFalse(wi_after["workItemDone"])
+
+        # Post-merge verification covering service-b#20 restores readyForAcceptanceReview (still not Done until fresh acceptance)
+        ledger.ingest(
+            build_progress_event(
+                event_type="hosted_verification_passed",
+                event_time="2026-11-29T10:20:00Z",
+                sequence=6,
+                repository="example-org/service-b",
+                commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"],
+                linkage=linked["linkage"],
+                synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-b1", "url": None},
+            )
+        )
+        wi_ver = ledger.state["workItems"]["IPW-404"]
+        self.assertTrue(wi_ver["readyForAcceptanceReview"])
+        self.assertFalse(wi_ver["workItemDone"])
+
+        # Fresh acceptance after latest merge and verification sets workItemDone=True
+        ledger.ingest(
+            build_progress_event(
+                event_type="acceptance_recorded",
+                event_time="2026-11-29T10:25:00Z",
+                sequence=7,
+                repository="example-org/service-b",
+                commit_sha=SYNTHETIC_COMMIT_2,
+                work_items=linked["workItems"],
+                linkage=linked["linkage"],
+                synthetic=True,
+                acceptance_outcome="accepted",
+            )
+        )
+        self.assertTrue(ledger.state["workItems"]["IPW-404"]["workItemDone"])
 
     def test_unauthorized_fork_publishing_and_disabled_jira_fail_closed(self) -> None:
         with self.assertRaises(UnauthorizedPublishError):
@@ -1032,6 +1067,50 @@ class WorkItemProgressTests(unittest.TestCase):
         self.assertEqual(env_slot["facts"]["deployment"], "succeeded")
         self.assertEqual(env_slot["facts"]["verification"], "passed")
         self.assertTrue(wi["readyForAcceptanceReview"])
+
+    def test_same_repo_second_merged_pr_requires_new_deployment_verification(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-413 same-repo second PR")
+        for ev in (
+            build_progress_event(
+                event_type="pr_merged", event_time="2026-11-29T10:00:00Z", sequence=1,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                pr={"number": 1, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/1", "title": "IPW-413 p1", "headBranch": "feat/p1", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+            ),
+            build_progress_event(
+                event_type="deployment_succeeded", event_time="2026-11-29T10:05:00Z", sequence=2,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+            ),
+            build_progress_event(
+                event_type="hosted_verification_passed", event_time="2026-11-29T10:06:00Z", sequence=3,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                environment={"name": "test-staging", "deploymentId": "dep-1", "url": None},
+            ),
+            build_progress_event(
+                event_type="acceptance_recorded", event_time="2026-11-29T10:07:00Z", sequence=4,
+                repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+                acceptance_outcome="accepted",
+            ),
+        ):
+            ledger.ingest(ev)
+        self.assertTrue(ledger.state["workItems"]["IPW-413"]["workItemDone"])
+
+        # Second PR merges at commit B while environment remains deployed at commit A
+        ledger.ingest(build_progress_event(
+            event_type="pr_merged", event_time="2026-11-29T10:20:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_2,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            pr={"number": 2, "url": f"https://github.com/{SYNTHETIC_REPO}/pull/2", "title": "IPW-413 p2", "headBranch": "feat/p2", "baseBranch": "main", "mergeStrategy": "merge", "state": "merged"},
+        ))
+        wi = ledger.state["workItems"]["IPW-413"]
+        self.assertTrue(wi["allLinkedPRsMerged"])
+        self.assertFalse(wi["readyForAcceptanceReview"])
+        self.assertFalse(wi["workItemDone"])
 
 
 if __name__ == "__main__":

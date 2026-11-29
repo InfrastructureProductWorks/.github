@@ -1009,6 +1009,19 @@ class ProgressLedger:
             all_merged = bool(prs) and all(p["facts"]["code"] == "merged" for p in prs)
             any_validation_failed = any(p["facts"]["validation"] == "failed" for p in prs)
 
+            latest_merged_by_repo: dict[str, tuple[tuple[int, int], str]] = {}
+            max_merge_key: tuple[int, int] = (-1, -1)
+            for p in prs:
+                if p["facts"]["code"] == "merged":
+                    wm = p["watermarks"].get("code") or {}
+                    mkey = (int(wm.get("ns", 0)), int(wm.get("seq", 0)))
+                    if mkey > max_merge_key:
+                        max_merge_key = mkey
+                    r = p["repository"]
+                    prev = latest_merged_by_repo.get(r)
+                    if prev is None or mkey >= prev[0]:
+                        latest_merged_by_repo[r] = (mkey, p["commitSha"])
+
             def _env_verified_for_current(env_rec: dict[str, Any]) -> bool:
                 dep_state = env_rec["facts"]["deployment"]
                 if dep_state not in (None, "succeeded", "rolled_back"):
@@ -1022,6 +1035,13 @@ class ProgressLedger:
                 art = env_rec.get("artifact")
                 if isinstance(art, dict) and env_rec.get("verifiedArtifactDigest") != art["digest"]:
                     return False
+                ver_wm = env_rec["watermarks"].get("verification") or {}
+                ver_key = (int(ver_wm.get("ns", 0)), int(ver_wm.get("seq", 0)))
+                if max_merge_key[0] >= 0 and ver_key < max_merge_key:
+                    return False
+                repo_latest = latest_merged_by_repo.get(env_rec["repository"])
+                if repo_latest is not None and dep_state != "rolled_back" and env_rec["commitSha"] != repo_latest[1]:
+                    return False
                 return True
 
             any_env_verified = any(_env_verified_for_current(e) for e in envs)
@@ -1031,6 +1051,23 @@ class ProgressLedger:
                 or (e["facts"]["deployment"] == "succeeded" and not _env_verified_for_current(e))
                 for e in envs
             )
+            max_ver_key = max(
+                (
+                    (
+                        int((e["watermarks"].get("verification") or {}).get("ns", 0)),
+                        int((e["watermarks"].get("verification") or {}).get("seq", 0)),
+                    )
+                    for e in envs
+                    if _env_verified_for_current(e)
+                ),
+                default=(-1, -1),
+            )
+            acc = record["acceptance"]
+            acc_valid_for_current = False
+            if acc["status"] == "accepted" and acc.get("eventTime"):
+                acc_key = (_parse_utc_ns(acc["eventTime"]), int(acc.get("sequence", 0)))
+                acc_valid_for_current = acc_key >= max_merge_key and acc_key >= max_ver_key
+
             record["allLinkedPRsMerged"] = all_merged
             record["readyForAcceptanceReview"] = (
                 all_merged
@@ -1039,7 +1076,7 @@ class ProgressLedger:
                 and not any_env_unhealthy_or_pending
             )
             record["workItemDone"] = (
-                record["readyForAcceptanceReview"] and record["acceptance"]["status"] == "accepted"
+                record["readyForAcceptanceReview"] and acc_valid_for_current
             )
 
         return applied_domains, stale_domains
