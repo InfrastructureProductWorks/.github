@@ -1029,13 +1029,14 @@ class WorkItemProgressTests(unittest.TestCase):
         }]
         checks_with_self = checks + [
             {
-                "id": 998, "name": "CI / record", "app": {"id": 15368},
+                "id": 998, "name": "CI / capture-progress", "app": {"id": 15368},
                 "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1234",
                 "started_at": "2026-11-29T10:07:00Z", "completed_at": None,
                 "status": "in_progress", "conclusion": None,
             },
             {
-                "id": 997, "name": "reconcile-ledger", "app": {"id": 15368},
+                "id": 997, "name": "CI / reconcile-ledger", "app": {"id": 15368},
+                "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1235",
                 "started_at": None, "completed_at": None,
                 "status": "queued", "conclusion": None,
             },
@@ -1049,6 +1050,25 @@ class WorkItemProgressTests(unittest.TestCase):
                 exclude_workflow_id=55,
             ),
             "passed",
+        )
+        # Sibling validation check (e.g. 'build') in the same exclude_run_id MUST still surface failures!
+        checks_with_sibling_failure = checks_with_self + [
+            {
+                "id": 996, "name": "build", "app": {"id": 15368},
+                "details_url": f"https://github.com/{SYNTHETIC_REPO}/actions/runs/999/job/1233",
+                "started_at": "2026-11-29T10:06:00Z", "completed_at": "2026-11-29T10:06:30Z",
+                "status": "completed", "conclusion": "failure",
+            },
+        ]
+        self.assertEqual(
+            summarize_commit_validations(
+                workflow_runs=runs_with_self,
+                check_runs=checks_with_sibling_failure,
+                expected_repo=SYNTHETIC_REPO,
+                exclude_run_id=999,
+                exclude_workflow_id=55,
+            ),
+            "failed",
         )
         # If a different workflow (workflow_id 20) still failed on its latest run, aggregate is failed
         runs_with_other_fail = runs + [{

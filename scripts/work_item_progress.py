@@ -629,12 +629,8 @@ def summarize_commit_validations(
             latest_runs[wf_key] = (rank, wr)
 
     latest_checks: dict[tuple[Any, str], tuple[tuple[int, int, str], dict[str, Any]]] = {}
-    run_url_marker = f"/actions/runs/{exclude_run_id}" if exclude_run_id is not None else None
     for cr in check_runs:
         if not isinstance(cr, dict):
-            continue
-        details_url = str(cr.get("details_url") or "")
-        if run_url_marker and run_url_marker in details_url:
             continue
         cname = (cr.get("name") or "").lower()
         if "capture-progress" in cname or "reconcile-ledger" in cname or "work-item progress" in cname:
