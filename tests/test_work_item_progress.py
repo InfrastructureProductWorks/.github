@@ -1553,6 +1553,117 @@ class WorkItemProgressTests(unittest.TestCase):
                 download_zip_fn=lambda _aid: (_ for _ in ()).throw(RuntimeError("503")),
             )
 
+    def test_pr_head_reset_allows_checks_and_reviews_and_dual_invocation_reconciles(self) -> None:
+        ledger = ProgressLedger()
+        linked = extract_work_item_linkage(pr_title="IPW-417 head reset")
+        pr_meta = {
+            "number": 95,
+            "url": f"https://github.com/{SYNTHETIC_REPO}/pull/95",
+            "title": "IPW-417 head reset",
+            "headBranch": "feat/ipw-417",
+            "baseBranch": "main",
+            "mergeStrategy": None,
+            "state": "open",
+        }
+        # Advance A -> B -> force-push back to A
+        for seq, sha, ts in (
+            (1, SYNTHETIC_COMMIT_1, "2026-11-29T10:00:00Z"),
+            (2, SYNTHETIC_COMMIT_2, "2026-11-29T10:02:00Z"),
+            (3, SYNTHETIC_COMMIT_1, "2026-11-29T10:04:00Z"),
+        ):
+            ledger.ingest(build_progress_event(
+                event_type="pr_opened", event_time=ts, sequence=seq,
+                repository=SYNTHETIC_REPO, commit_sha=sha,
+                work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+            ))
+        # Checks and review for the restored current commit A MUST apply cleanly!
+        r1 = ledger.ingest(build_progress_event(
+            event_type="checks_failed", event_time="2026-11-29T10:05:00Z", sequence=4,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        r2 = ledger.ingest(build_progress_event(
+            event_type="review_approved", event_time="2026-11-29T10:06:00Z", sequence=5,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True, pr=pr_meta,
+        ))
+        pr_slot = ledger.state["workItems"]["IPW-417"]["pullRequests"][f"{SYNTHETIC_REPO}#95"]
+        self.assertEqual(pr_slot["commitSha"], SYNTHETIC_COMMIT_1)
+        self.assertEqual(pr_slot["facts"]["validation"], "failed")
+        self.assertEqual(pr_slot["facts"]["review"], "approved")
+        self.assertEqual(r1["staleDomains"], [])
+        self.assertEqual(r2["staleDomains"], [])
+
+        # Dual invocation within the same run_id=7777: invocation 2 skips ONLY its own artifact name and merges invocation 1
+        def make_zip(files: dict[str, bytes]) -> bytes:
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                for name, content in files.items():
+                    zf.writestr(name, content)
+            return buf.getvalue()
+
+        ev1 = build_progress_event(
+            event_type="deployment_succeeded", event_time="2026-11-29T10:10:00Z", sequence=6,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-77", "url": None},
+        )
+        ev2 = build_progress_event(
+            event_type="hosted_verification_passed", event_time="2026-11-29T10:11:00Z", sequence=7,
+            repository=SYNTHETIC_REPO, commit_sha=SYNTHETIC_COMMIT_1,
+            work_items=linked["workItems"], linkage=linked["linkage"], synthetic=True,
+            environment={"name": "test-staging", "deploymentId": "dep-77", "url": None},
+        )
+        run_obj = {
+            "id": 7777, "workflow_id": 777, "event": "workflow_dispatch",
+            "status": "in_progress", "conclusion": None, "head_branch": "main",
+            "repository": {"full_name": SYNTHETIC_REPO, "default_branch": "main"},
+            "head_repository": {"full_name": SYNTHETIC_REPO, "fork": False},
+        }
+        art_list = [
+            {
+                "id": 3001, "name": "work-item-progress-7777-1-inv1", "expired": False,
+                "created_at": "2026-11-29T10:10:05Z",
+                "workflow_run": {"id": 7777, "repository_id": 42, "head_repository_id": 42},
+            },
+            {
+                "id": 3002, "name": "work-item-progress-ledger-7777-1-inv1", "expired": False,
+                "created_at": "2026-11-29T10:10:10Z",
+                "workflow_run": {"id": 7777, "repository_id": 42, "head_repository_id": 42},
+            },
+            {
+                "id": 3003, "name": "work-item-progress-7777-1-inv2", "expired": False,
+                "created_at": "2026-11-29T10:11:05Z",
+                "workflow_run": {"id": 7777, "repository_id": 42, "head_repository_id": 42},
+            },
+        ]
+        l1 = ProgressLedger()
+        l1.merge_events([ev1])
+        zips = {
+            3001: make_zip({"event.json": json.dumps(ev1).encode("utf-8")}),
+            3002: make_zip({
+                "ledger.json": json.dumps(l1.state).encode("utf-8"),
+                "reconcile-meta.json": json.dumps({"mergedArtifactIds": [3001], "mergedLedgerIds": []}).encode("utf-8"),
+            }),
+            3003: make_zip({"event.json": json.dumps(ev2).encode("utf-8")}),
+        }
+        l2 = ProgressLedger()
+        l2.merge_events([ev2])
+        reconcile_retained_artifacts(
+            ledger=l2,
+            expected_repo=SYNTHETIC_REPO,
+            current_run_id=7777,
+            default_branch="main",
+            fetch_run_fn=lambda _rid: run_obj,
+            list_artifacts_fn=lambda q: [] if "name=" in q else list(art_list),
+            download_zip_fn=lambda aid: zips[aid],
+            skip_artifact_name="work-item-progress-7777-1-inv2",
+        )
+        self.assertEqual(len(l2.state["events"]), 2)
+        env_slot = l2.state["workItems"]["IPW-417"]["environments"][f"{SYNTHETIC_REPO}:test-staging"]
+        self.assertEqual(env_slot["facts"]["deployment"], "succeeded")
+        self.assertEqual(env_slot["facts"]["verification"], "passed")
+
 
 if __name__ == "__main__":
     unittest.main()

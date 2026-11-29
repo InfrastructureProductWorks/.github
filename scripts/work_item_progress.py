@@ -411,6 +411,7 @@ def reconcile_retained_artifacts(
     list_artifacts_fn: Callable[[str], list[dict[str, Any]]],
     download_zip_fn: Callable[[int], bytes],
     skip_run_id: int | None = None,
+    skip_artifact_name: str | None = None,
     trusted_workflow_ids: set[int] | frozenset[int] | None = None,
 ) -> dict[str, Any]:
     """Losslessly reconcile all authenticated retained ledgers and uncovered per-run snapshots.
@@ -448,7 +449,7 @@ def reconcile_retained_artifacts(
             if not isinstance(aid, int) or aid in seen_ids or art.get("expired", False):
                 continue
             aname = str(art.get("name", ""))
-            if aname == "work-item-progress-ledger":
+            if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-ledger-"):
                 seen_ids.add(aid)
                 ledger_candidates.append(art)
             elif aname.startswith("work-item-progress-"):
@@ -566,7 +567,11 @@ def reconcile_retained_artifacts(
         if aid in covered_artifact_ids:
             continue
         art_wr = art.get("workflow_run") or {}
-        if skip_run_id is not None and art_wr.get("id") == skip_run_id:
+        if skip_artifact_name is not None:
+            if str(art.get("name", "")) == skip_artifact_name and art_wr.get("id") == current_run_id:
+                covered_artifact_ids.add(aid)
+                continue
+        elif skip_run_id is not None and art_wr.get("id") == skip_run_id:
             covered_artifact_ids.add(aid)
             continue
         if not _authenticate(art):
@@ -1068,6 +1073,8 @@ class ProgressLedger:
                     if prev_commit != event["commitSha"]:
                         if prev_commit not in pr_slot["supersededCommits"]:
                             pr_slot["supersededCommits"].append(prev_commit)
+                        if event["commitSha"] in pr_slot["supersededCommits"]:
+                            pr_slot["supersededCommits"].remove(event["commitSha"])
                         pr_slot["commitSha"] = event["commitSha"]
                         if pr_slot.get("validatedCommitSha") != event["commitSha"]:
                             pr_slot["facts"]["validation"] = "pending"
@@ -1087,13 +1094,14 @@ class ProgressLedger:
                     val = event["facts"].get(domain)
                     if val is None:
                         continue
-                    if event["commitSha"] in pr_slot["supersededCommits"]:
-                        stale_domains.append(f"{wi}:{pr_key}:{domain}-superseded-commit")
-                        continue
-                    if event["commitSha"] != pr_slot["commitSha"] and pr_slot["facts"]["code"] is not None:
-                        # A check/review for a different non-superseded commit must not rewind the PR's current commit
-                        stale_domains.append(f"{wi}:{pr_key}:{domain}-commit-mismatch")
-                        continue
+                    if event["commitSha"] != pr_slot["commitSha"]:
+                        if event["commitSha"] in pr_slot["supersededCommits"]:
+                            stale_domains.append(f"{wi}:{pr_key}:{domain}-superseded-commit")
+                            continue
+                        if pr_slot["facts"]["code"] is not None:
+                            # A check/review for a different non-superseded commit must not rewind the PR's current commit
+                            stale_domains.append(f"{wi}:{pr_key}:{domain}-commit-mismatch")
+                            continue
                     pr_slot["facts"][domain] = val
                     pr_slot[rev_field] = event["commitSha"]
                     pr_slot["watermarks"][domain] = {
