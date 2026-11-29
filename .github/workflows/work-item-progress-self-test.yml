@@ -42,7 +42,7 @@ jobs:
       - name: Verify committed synthetic demo artifacts match deterministic generator
         run: |
           python3 - <<'PY'
-          import json
+          import json, os
           from pathlib import Path
           from tests.test_work_item_progress import run_synthetic_six_stage_demo
 
@@ -51,6 +51,7 @@ jobs:
           assert demo_ledger == committed_json, "Committed synthetic demo JSON drifted from deterministic generator"
           committed_md = Path("examples/work-item-progress-jira-preview.md").read_text(encoding="utf-8")
           assert preview_md == committed_md, "Committed synthetic Jira preview drifted from deterministic generator"
-          Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8") if "GITHUB_STEP_SUMMARY" in __import__("os").environ else None
+          if "GITHUB_STEP_SUMMARY" in os.environ:
+              Path(os.environ["GITHUB_STEP_SUMMARY"]).write_text(preview_md, encoding="utf-8")
           print("Synthetic 6-stage demo artifacts verified deterministically.")
           PY
