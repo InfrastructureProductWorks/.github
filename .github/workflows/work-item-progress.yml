@@ -82,6 +82,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
   pull-requests: read
 
 jobs:
@@ -117,19 +118,29 @@ jobs:
           out_dir = Path("artifacts/work-item-progress")
           ledger = ProgressLedger()
 
-          # Reconcile latest rolling ledger(s) plus recent per-run snapshots so overlapping runs never drop events
-          res = subprocess.run(
-              ["gh", "api", f"repos/{repo}/actions/artifacts?per_page=30"],
-              capture_output=True, text=True,
-          )
-          if res.returncode != 0:
-              print("No prior progress artifacts accessible (starting fresh).")
-              raise SystemExit(0)
-          candidates = [
-              a for a in json.loads(res.stdout).get("artifacts", [])
-              if not a.get("expired", False)
-              and (a.get("name") == "work-item-progress-ledger" or str(a.get("name", "")).startswith("work-item-progress-"))
-          ]
+          # Reconcile rolling ledgers via server-side name filter + paginated per-run snapshots so unrelated artifacts never hide progress
+          seen_ids = set()
+          candidates = []
+          for query in (
+              f"repos/{repo}/actions/artifacts?name=work-item-progress-ledger&per_page=100",
+              f"repos/{repo}/actions/artifacts?per_page=100",
+          ):
+              res = subprocess.run(
+                  ["gh", "api", "--paginate", "--slurp", query],
+                  capture_output=True, text=True,
+              )
+              if res.returncode != 0 or not res.stdout.strip():
+                  continue
+              pages = json.loads(res.stdout)
+              for page in (pages if isinstance(pages, list) else [pages]):
+                  for a in (page.get("artifacts", []) if isinstance(page, dict) else []):
+                      aid = a.get("id")
+                      aname = str(a.get("name", ""))
+                      if aid in seen_ids or a.get("expired", False):
+                          continue
+                      if aname == "work-item-progress-ledger" or aname.startswith("work-item-progress-"):
+                          seen_ids.add(aid)
+                          candidates.append(a)
           candidates.sort(key=lambda a: a.get("created_at", ""))
           # Merge up to the 20 most recent matching artifacts losslessly (deduped by eventId)
           merged_count = 0
@@ -315,10 +326,46 @@ jobs:
               if chk.get("html_url"):
                   evidence_links.append(chk["html_url"])
               if not event_type:
-                  if conclusion in ("success", "neutral", "skipped"):
-                      event_type = "checks_passed"
-                  else:
+                  if conclusion not in ("success", "neutral", "skipped"):
                       event_type = "checks_failed"
+                  else:
+                      # Aggregate all workflow runs & check-runs for this exact commit before recording checks_passed
+                      any_failed = False
+                      any_pending = False
+                      runs_res = subprocess.run(
+                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
+                          capture_output=True, text=True,
+                      )
+                      if runs_res.returncode == 0 and runs_res.stdout.strip():
+                          for page in json.loads(runs_res.stdout):
+                              for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else []):
+                                  wname = (wr.get("name") or "").lower()
+                                  if "work-item progress" in wname:
+                                      continue
+                                  if wr.get("status") != "completed":
+                                      any_pending = True
+                                  elif (wr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+                                      any_failed = True
+                      cr_res = subprocess.run(
+                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit_sha}/check-runs?per_page=100"],
+                          capture_output=True, text=True,
+                      )
+                      if cr_res.returncode == 0 and cr_res.stdout.strip():
+                          for page in json.loads(cr_res.stdout):
+                              for cr in (page.get("check_runs", []) if isinstance(page, dict) else []):
+                                  cname = (cr.get("name") or "").lower()
+                                  if "capture-progress" in cname or "work-item progress" in cname:
+                                      continue
+                                  if cr.get("status") != "completed":
+                                      any_pending = True
+                                  elif (cr.get("conclusion") or "").lower() not in ("success", "neutral", "skipped"):
+                                      any_failed = True
+                      if any_failed:
+                          event_type = "checks_failed"
+                      elif any_pending:
+                          _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate checks_passed.")
+                      else:
+                          event_type = "checks_passed"
               chk_prs = chk.get("pull_requests") or []
               if chk_prs:
                   p0 = chk_prs[0]
