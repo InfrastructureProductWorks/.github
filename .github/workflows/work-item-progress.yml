@@ -473,54 +473,56 @@ jobs:
               if chk.get("html_url"):
                   evidence_links.append(chk["html_url"])
               if not event_type:
-                  if conclusion not in ("success", "neutral", "skipped"):
+                  # Aggregate latest trusted same-repo workflow runs & check-runs per workflow/context
+                  # for BOTH passing and failing completions so a superseded failure cannot revoke current validation.
+                  runs_res = subprocess.run(
+                      ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
+                      capture_output=True, text=True,
+                  )
+                  cr_res = subprocess.run(
+                      ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit_sha}/check-runs?per_page=100"],
+                      capture_output=True, text=True,
+                  )
+                  if (
+                      runs_res.returncode != 0
+                      or not runs_res.stdout.strip()
+                      or cr_res.returncode != 0
+                      or not cr_res.stdout.strip()
+                  ):
+                      _skip(
+                          f"Aggregate check/workflow lookup failed for commit {commit_sha[:10]} "
+                          f"(runs_rc={runs_res.returncode}, checks_rc={cr_res.returncode}); deferring validation update fail-closed."
+                      )
+                  try:
+                      runs_pages = json.loads(runs_res.stdout)
+                      cr_pages = json.loads(cr_res.stdout)
+                  except json.JSONDecodeError:
+                      _skip(f"Malformed aggregate check API response for commit {commit_sha[:10]}; deferring validation update fail-closed.")
+                  all_runs = [
+                      wr
+                      for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages])
+                      for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else [])
+                  ]
+                  all_checks = [
+                      cr
+                      for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages])
+                      for cr in (page.get("check_runs", []) if isinstance(page, dict) else [])
+                  ]
+                  if ev_name == "workflow_run" and chk.get("id") is not None and not any(r.get("id") == chk.get("id") for r in all_runs):
+                      all_runs.append(chk)
+                  elif ev_name == "check_run" and chk.get("id") is not None and not any(c.get("id") == chk.get("id") for c in all_checks):
+                      all_checks.append(chk)
+                  outcome = summarize_commit_validations(
+                      workflow_runs=all_runs,
+                      check_runs=all_checks,
+                      expected_repo=repo,
+                  )
+                  if outcome == "failed":
                       event_type = "checks_failed"
+                  elif outcome == "pending":
+                      _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate validation.")
                   else:
-                      # Aggregate latest trusted same-repo workflow runs & check-runs per workflow/context
-                      runs_res = subprocess.run(
-                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/actions/runs?head_sha={commit_sha}&per_page=100"],
-                          capture_output=True, text=True,
-                      )
-                      cr_res = subprocess.run(
-                          ["gh", "api", "--paginate", "--slurp", f"repos/{repo}/commits/{commit_sha}/check-runs?per_page=100"],
-                          capture_output=True, text=True,
-                      )
-                      if (
-                          runs_res.returncode != 0
-                          or not runs_res.stdout.strip()
-                          or cr_res.returncode != 0
-                          or not cr_res.stdout.strip()
-                      ):
-                          _skip(
-                              f"Aggregate check/workflow lookup failed for commit {commit_sha[:10]} "
-                              f"(runs_rc={runs_res.returncode}, checks_rc={cr_res.returncode}); deferring checks_passed fail-closed."
-                          )
-                      try:
-                          runs_pages = json.loads(runs_res.stdout)
-                          cr_pages = json.loads(cr_res.stdout)
-                      except json.JSONDecodeError:
-                          _skip(f"Malformed aggregate check API response for commit {commit_sha[:10]}; deferring checks_passed fail-closed.")
-                      all_runs = [
-                          wr
-                          for page in (runs_pages if isinstance(runs_pages, list) else [runs_pages])
-                          for wr in (page.get("workflow_runs", []) if isinstance(page, dict) else [])
-                      ]
-                      all_checks = [
-                          cr
-                          for page in (cr_pages if isinstance(cr_pages, list) else [cr_pages])
-                          for cr in (page.get("check_runs", []) if isinstance(page, dict) else [])
-                      ]
-                      outcome = summarize_commit_validations(
-                          workflow_runs=all_runs,
-                          check_runs=all_checks,
-                          expected_repo=repo,
-                      )
-                      if outcome == "failed":
-                          event_type = "checks_failed"
-                      elif outcome == "pending":
-                          _skip(f"Other checks/workflows are still pending for commit {commit_sha[:10]}; deferring aggregate checks_passed.")
-                      else:
-                          event_type = "checks_passed"
+                      event_type = "checks_passed"
               summary = summary or f"{ev_name} `{chk.get('name', 'check')}` completed with conclusion `{conclusion}`."
           elif ev_name == "deployment_status":
               dep = payload.get("deployment") or {}
