@@ -114,7 +114,7 @@ The architecture deliberately separates **experience, intelligence, validation, 
 | **IaaP Forge™** | Converts accepted intent and evidence into bounded infrastructure-product proposals and lifecycle artifacts | Private implementation |
 | **IaaP Console™** | Customer-hosted assessment, evidence, planning, selection, and lifecycle experience | Private implementation |
 | **IaaP Assurance™** | Authority, custody, safeguard continuity, rollback evidence, and continuous assurance | Private implementation |
-| **Storefront & integration proofs** | Product discovery, handoff integrity, selection evidence, interoperability, and negative testing | Internal / bounded proof |
+| **Storefront & integration proofs** | Human reference experience, product discovery, handoff integrity, selection evidence, interoperability, and negative testing | Internal / bounded proof |
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/InfrastructureProductWorks/ai-powered-infrastructure-as-a-product/main/docs/assets/showcase/portfolio-system.svg" alt="Infrastructure Product Works bounded product portfolio" width="96%"/>
@@ -213,7 +213,8 @@ The portfolio contains supported public software alongside private and internal 
 
 - AI helps productize infrastructure rather than acting as an independent infrastructure authority.
 - Stable product contracts outlive provider-specific implementations.
-- Backstage or another experience layer is replaceable.
+- Storefront is the human reference for testing what a requester supplies, what the platform verifies and what the next team receives. Backstage is an optional adapter.
+- [Human and agent consumption](https://github.com/InfrastructureProductWorks/ai-powered-infrastructure-as-a-product/blob/main/docs/GOVERNED-AGENTIC-INTEROPERABILITY.md) shares one product definition. Copilot ordering is planned. Discovery alone grants no order or execution rights.
 - Crossplane is a reference product control plane, not the consumer-facing product boundary.
 - GitHub governs change, review, traceability, and evidence.
 - Deterministic policy and tests decide validity.
